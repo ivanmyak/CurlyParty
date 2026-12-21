@@ -715,7 +715,7 @@ public sealed class TelegramCommandHandler(
                         tokens.RemoveAt(i);
                         continue;
                     case "cross":
-                        currentOnly = value is not null && bool.TryParse(value, out var cross) && cross;
+                        currentOnly = value is not null && bool.TryParse(value, out var cross) && !cross;
                         tokens.RemoveAt(i);
                         continue;
                     case "only":
