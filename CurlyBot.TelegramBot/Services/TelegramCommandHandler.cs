@@ -667,7 +667,7 @@ public sealed class TelegramCommandHandler(
     private Task ReplyAsync(Message message, string text, CancellationToken cancellationToken)
         => sender.TrySendTextAsync(message.Chat.Id, text, cancellationToken: cancellationToken);
 
-    private static (string Command, string Args) SplitCommand(string text)
+    internal static (string Command, string Args) SplitCommand(string text)
     {
         var trimmed = text.TrimStart();
         if (!trimmed.StartsWith('/'))
@@ -687,12 +687,12 @@ public sealed class TelegramCommandHandler(
     private static List<string> SplitArgs(string args)
         => args.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).ToList();
 
-    private static bool LooksLikeReference(string token)
+    internal static bool LooksLikeReference(string token)
         => token.Length > 0 &&
            (ReferencePrefixes.Any(prefix => token.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) ||
             token.All(char.IsDigit));
 
-    private static (List<string> Tokens, bool Personal, bool CurrentOnly) ParseFlags(string args)
+    internal static (List<string> Tokens, bool Personal, bool CurrentOnly) ParseFlags(string args)
     {
         var tokens = SplitArgs(args);
         var personal = false;
