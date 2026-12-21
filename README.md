@@ -246,10 +246,48 @@ Host=postgresdb;Port=5432;Database=curlypartydb;Username=curlyparty;Password=cur
 для Telegram — имя и фамилия из профиля. Оба имени видны в `/linkstatus`, в
 подсказках `/talk` и в уведомлениях о связке.
 
+## Тесты и CI
+
+Тестовый проект `CurlyBot.Tests` использует xUnit и покрывает три области:
+
+| Область | Что проверяется |
+| --- | --- |
+| `Contracts` и разбор команд Telegram | `AccountQuery`, `AccountPeople`, `SplitCommand`, `ParseFlags`, `LooksLikeReference` |
+| `CurlyBot.Messaging` | публикация JSON в RabbitMQ, обработка события consumer'ом, отправка ошибки в DLQ |
+| `CurlyBot.IdentityService` | `IdentityStore` на PostgreSQL, `LinkService`: поиск, связка, подтверждение, отказ, cooldown, административная связка и разрыв |
+
+Интеграционные тесты поднимают временные контейнеры `postgres:17-alpine` и
+`rabbitmq:4-management` через Testcontainers и удаляют их после прогона. Нужен
+запущенный Docker (локально — Docker Desktop, в CI — Docker на runner'е).
+
+```powershell
+dotnet test CurlyParty.sln
+```
+
+Сборка с запретом предупреждений:
+
+```powershell
+dotnet build CurlyParty.sln -p:TreatWarningsAsErrors=true
+```
+
+`.github/workflows/ci.yml` запускается на каждый push и pull request: восстанавливает
+пакеты, собирает решение в `Release` с `TreatWarningsAsErrors=true`, прогоняет тесты
+и сохраняет `TestResults/test-results.trx` артефактом. Токены Discord/Telegram и
+секреты для CI не нужны.
+
+CI только проверяет код и не выполняет деплой. Развёртывание остаётся локальным:
+после успешной проверки (или пуша) запустите `scripts\compose-up.ps1` либо
+`docker compose up -d --build --force-recreate --remove-orphans`. Если нужно
+автоматическое локальное обновление после зелёного CI, на машине можно завести
+self-hosted GitHub Actions runner и добавить job, который вызывает
+`scripts\compose-up.ps1`; секреты при этом продолжают лежать в `env.env` и
+`debug.env` вне репозитория.
+
 ## Локальная разработка
 
 ```bash
 dotnet build CurlyParty.sln
+dotnet test CurlyParty.sln
 ```
 
 Для запуска отдельного сервиса:
