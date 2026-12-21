@@ -191,6 +191,10 @@ public static partial class AccountQuery
             if (!value.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
                 continue;
 
+            // Схемы вроде tg:// не являются префиксом платформы: «tg:» здесь часть ссылки.
+            if (value.Length > prefix.Length && value[prefix.Length] == '/')
+                continue;
+
             value = value[prefix.Length..].Trim();
             return true;
         }
