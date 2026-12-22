@@ -367,3 +367,7 @@ FodyWeavers.xsd
 /DiscordCurlyBot/Data/tracking.json
 /DiscordCurlyBot/appsettings.Development.json
 /DiscordCurlyBot/Data/tts-records
+/debug.env
+/CurlyBot.DiscordBot/Data/tts-records
+/CurlyBot.DiscordBot/Data/tracking.json
+/CurlyBot.DiscordBot/Data/activity_mapping.json
