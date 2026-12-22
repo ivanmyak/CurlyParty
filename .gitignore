@@ -365,9 +365,9 @@ FodyWeavers.xsd
 /debug.env
 /docker-compose.deploy.yml
 /models
-/CurlyBot.DiscordBot/Data/tracking.json
-/CurlyBot.DiscordBot/appsettings.Development.json
-/CurlyBot.DiscordBot/Data/tts-records
+/DiscordCurlyBot/Data/tracking.json
+/DiscordCurlyBot/Data/tts-records
+/DiscordCurlyBot/appsettings.Development.json
 /CurlyBot.DiscordBot/Data/activity_mapping.json
-/CurlyBot.SpeechService/data
-/CurlyBot.TelegramBot/appsettings.Development.json
+/CurlyBot.DiscordBot/Data/tts-records
+/CurlyBot.DiscordBot/Data/tracking.json
