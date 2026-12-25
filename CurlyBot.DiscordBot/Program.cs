@@ -89,6 +89,7 @@ internal class Program
                 services.AddSingleton<IVoiceQueue, VoiceQueueService>();
                 services.AddSingleton<IVoiceTemplate, VoiceTemplateService>();
                 services.AddSingleton<DiscordBacklogService>();
+                services.AddSingleton<VoiceRecordingService>();
             })
             .Build();
 
@@ -108,6 +109,7 @@ internal class Program
         host.Services.GetRequiredService<MoveUserManager>();
         host.Services.GetRequiredService<LoggingService>();
         host.Services.GetRequiredService<DiscordBacklogService>();
+        host.Services.GetRequiredService<VoiceRecordingService>();
 
         client.Log += (msg) =>
         {

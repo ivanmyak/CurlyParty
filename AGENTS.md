@@ -38,7 +38,7 @@ Discord- и Telegram-боты с озвучкой текста (TTS) и связ
 | `CurlyBot.DiscordBot` | Discord: `/talk`, голос, связки | `Program.cs` (DI и регистрация consumer'ов), `Commands/TalkModule.cs` (422), `Services/VoiceQueueService.cs` (431), `Commands/LinkModule.cs` (218) |
 | `CurlyBot.TelegramBot` | Telegram: `/talk`, мастер параметров, связки | `Program.cs`, `Services/TelegramCommandHandler.cs` (760), `Services/TelegramTalkDialogHandler.cs` (563), `Services/TalkDialogState.cs` |
 | `CurlyBot.IdentityService` | Аккаунты, поиск, связки, HTTP API | `Program.cs` — все эндпоинты (`/api/accounts/*`, `/api/links/*`, `/api/admin/*`); `Data/IdentityStore.cs` (809) — SQL; `Services/LinkService.cs` (465); `Data/DatabaseSchema.cs` |
-| `CurlyBot.SpeechService` | TTS через piper-http + файловый кэш | `Program.cs`, `Handlers/SpeechRequestHandler.cs`, `Services/SpeechSynthesisService.cs` (163) |
+| `CurlyBot.SpeechService` | TTS через `tts-engine` (piper) + файловый кэш | `Program.cs`, `Handlers/SpeechRequestHandler.cs`, `Services/SpeechSynthesisService.cs` (163) |
 
 ## Как идёт `/talk`
 

@@ -12,7 +12,7 @@ Discord ──┐
 Telegram ─┘                  │
                              ├──► RabbitMQ (curlybot.events)
                              │        │
-                             │        ├──► SpeechService ──► piper-http (TTS)
+                             │        ├──► SpeechService ──► TTS-движок (piper)
                              │        │         └──► WAV/OGG на общем volume
                              │        │
                              │        └──► IdentityService ──► PostgreSQL
@@ -30,7 +30,7 @@ Telegram ─┘                  │
 | `CurlyBot.DiscordBot` | Discord-бот: `/talk`, голосовые каналы, DM, связки аккаунтов |
 | `CurlyBot.TelegramBot` | Telegram-бот: `/talk` в ЛС и группах, голосовые сообщения, связки |
 | `CurlyBot.IdentityService` | Аккаунты, поиск пользователей, связки, HTTP API |
-| `CurlyBot.SpeechService` | Синтез речи через piper-http, кэш WAV/OGG |
+| `CurlyBot.SpeechService` | Синтез речи через TTS-движок (`tts-engine`), кэш WAV/OGG |
 
 `CurlyBot.Domain` больше не используется: его контракты перенесены в
 `CurlyBot.Contracts`.
@@ -47,8 +47,11 @@ Telegram ─┘                  │
    - `TelegramToken` — токен Telegram-бота;
    - при необходимости `Telegram__AdminUserIds__0` — Telegram ID администратора.
 
-2. Положите модель piper в `models/tts-models` (по умолчанию
-   `ru_RU-denis-medium.onnx`).
+2. Положите модели piper в `models/tts-models`: обязательную
+   `ru_RU-denis-medium.onnx` (голос по умолчанию) и при необходимости
+   `ru_RU-dmitri-medium.onnx`, `ru_RU-irina-medium.onnx`,
+   `ru_RU-ruslan-medium.onnx` (каждой `.onnx` нужен одноимённый `.onnx.json`).
+   Справочник голосов — `CurlyBot.Contracts/Tts/TtsVoices.cs`.
 
 3. Запустите:
 
@@ -77,8 +80,8 @@ docker compose up --build --force-recreate
 
 | Файл | Проект | Назначение |
 | --- | --- | --- |
-| `docker-compose.yml` | `curlyparty` | Самодостаточный вариант для клонирования: RabbitMQ, локальный PostgreSQL, `identity`, `speech`, боты и `piper-http`. |
-| `docker-compose.debug.yml` | `curlyparty-debug` | Локальный дебаг: без локального PostgreSQL — `identity` ходит во внешнюю БД `postgresdb` через сеть `shared-net`; `piper-http` не публикует порт 5000. |
+| `docker-compose.yml` | `curlyparty` | Самодостаточный вариант для клонирования: RabbitMQ, локальный PostgreSQL, `identity`, `speech`, боты и `tts` (образ из `tts-engine/Dockerfile`). |
+| `docker-compose.debug.yml` | `curlyparty-debug` | Локальный дебаг: без локального PostgreSQL — `identity` ходит во внешнюю БД `postgresdb` через сеть `shared-net`; `tts` не публикует порт 5000. |
 
 Правила:
 
@@ -122,7 +125,7 @@ docker compose -f docker-compose.debug.yml down --remove-orphans
 
 | Каталог на хосте | Куда монтируется | Что содержит |
 | --- | --- | --- |
-| `CurlyBot.DiscordBot/Data` | `/app/Data` | `activity_mapping.json`, `tracking.json` |
+| `CurlyBot.DiscordBot/Data` | `/app/Data` | `activity_mapping.json`, `tracking.json`, `discord-state.json`, `voice-samples/` |
 | `CurlyBot.DiscordBot/Data/tts-records` | `/data/tts` | WAV/OGG, сгенерированные SpeechService |
 
 Оба каталога в `.gitignore`, поэтому записи озвучки не попадут в коммиты.
@@ -179,8 +182,11 @@ Host=postgresdb;Port=5432;Database=curlypartydb;Username=curlyparty;Password=cur
 | `CURLYPARTY_DB_NAME`, `CURLYPARTY_DB_USER`, `CURLYPARTY_DB_PASSWORD` | База, роль и пароль внешней БД (по умолчанию `curlypartydb`, `curlyparty`, `curlyparty_dev`) |
 | `RabbitMq__Host`, `RabbitMq__Port` | Подключение к RabbitMQ |
 | `RabbitMq__UserName`, `RabbitMq__Password` | Учётные данные RabbitMQ |
-| `Speech__EngineUrl` | Адрес piper-http (в compose — `http://tts:5000`) |
+| `Speech__EngineUrl` | Адрес TTS-движка (в compose — `http://tts:5000`) |
 | `Speech__OutputPath` | Каталог кэша озвучки (в compose — `/data/tts`) |
+| `TTS_DEFAULT_VOICE` | Голос по умолчанию в TTS-движке (по умолчанию `ru_RU-denis-medium.onnx`) |
+| `VoiceTraining__AdminUsernames__0` | Discord-имена администраторов записи голоса (по умолчанию `curly_fox`) |
+| `VoiceTraining__SamplesPath` | Каталог голосовых образцов (по умолчанию `Data/voice-samples`) |
 | `VoiceSettings__MaxTextLength` | Максимальная длина текста для Discord |
 | `Telegram__MaxTextLength` | Максимальная длина текста для Telegram |
 
@@ -188,14 +194,40 @@ Host=postgresdb;Port=5432;Database=curlypartydb;Username=curlyparty;Password=cur
 
 ### Discord
 
-- `/talk <text> [user] [is-personal-message] [is-in-current-service-only]` —
+- `/talk <text> [user] [is-personal-message] [is-in-current-service-only] [voice]` —
   озвучить текст. Параметр `user` поддерживает автодополнение: сверху идут
   участники текущего сервера, ниже — сохранённые аккаунты из базы связок
   (Discord и Telegram) с отображаемыми именами. Если
   `is-in-current-service-only=false`, копия уйдёт связанному аккаунту в Telegram.
+  `voice` выбирает голос: `denis` (по умолчанию), `dmitri`, `irina`, `ruslan`.
+- `/voice-record start|stop` — запись голосовых образцов участников голосового
+  канала (только администратору, по умолчанию `curly_fox`). Бот подключается к
+  каналу и пишет каждого участника в отдельный WAV в `Data/voice-samples/session_*`
+  вместе с `session.json`. Запись автоматически останавливается через
+  `VoiceTraining__MaxRecordingMinutes` минут (по умолчанию 60).
 - `/linkme <@username|ссылка|ID>` — запросить связку с аккаунтом другого сервиса.
 - `/linkuser <@discord-user> <@username|ссылка|ID>` — связка администратором.
 - `/unlinkme`, `/unlinkuser`, `/linkstatus` — управление и просмотр связок.
+
+### Отставшие сообщения
+
+Если бот был недоступен, а сообщение всё же накопилось в очереди Telegram
+(`DropPendingUpdates = false`), бот выполняет его и помечает как отставшее с
+датой-временем `дд.мм.уууу ЧЧ:ММ`. В Discord на серверах слэш-команды не
+накапливаются; догоняются личные сообщения боту, отправленные, пока он лежал:
+при старте бот читает историю ЛС после сохранённой метки из
+`Data/discord-state.json`, озвучивает их и отправляет пометку отставшего
+сообщения.
+
+### Голоса и запись образцов
+
+TTS-движок — собственный контейнер `tts-engine` (`python:3.12-slim` +
+`piper-tts`), HTTP API: `GET /?text=...&voice=ru_RU-denis-medium.onnx`
+(без `voice` — голос по умолчанию), `GET /health`, `GET /voices`. Голос
+передаётся в `SpeechRequested.Voice`, кэш SpeechService учитывает модель.
+Записанные в Discord образцы (`Data/voice-samples/session_*/*.wav` и
+`session.json`) — сырьё для обучения нового голоса piper; обучение выполняется
+внешним `piper-train` по полученным сессиям.
 
 ### Telegram
 
@@ -212,11 +244,13 @@ Host=postgresdb;Port=5432;Database=curlypartydb;Username=curlyparty;Password=cur
   Связанные аккаунты Discord и Telegram показываются как один человек; выбор
   «Кому» задаёт основного получателя, а копию на вторую платформу можно
   включить, сняв флаг «Только здесь».
-- `/talk <@username|ссылка|ID> <текст> [true|false] [true|false]` — озвучить
-  другому пользователю. Последние два флага: личное сообщение и «только
-  текущий сервис». Поддерживаются и именованные флаги `--pm`, `--only`,
-  `--cross`. Готовая озвучка всегда дублируется отправителю в личные сообщения
-  Telegram, как и в Discord: получатель слышит её у себя, автор — у себя.
+- `/talk <@username|ссылка|ID> <текст> [true|false] [true|false] [--voice голос]` —
+  озвучить другому пользователю. Последние два флага: личное сообщение и
+  «только текущий сервис». Поддерживаются именованные флаги `--pm`, `--only`,
+  `--cross`, `--voice` (он же `--голос`), например `--voice irina`. Голос также
+  выбирается кнопкой «Голос» в мастере. Готовая озвучка всегда дублируется
+  отправителю в личные сообщения Telegram, как и в Discord: получатель слышит её
+  у себя, автор — у себя.
 - `/cancel` — закрыть незавершённый мастер. Любая другая команда тоже
   прерывает сценарий. Черновик живёт 10 минут и хранится только в памяти бота.
 - `/linkme <@username|ссылка|ID>`, `/unlinkme`, `/linkstatus` — связки.
@@ -299,7 +333,7 @@ dotnet run --project CurlyBot.DiscordBot
 dotnet run --project CurlyBot.TelegramBot
 ```
 
-Infrastructure (RabbitMQ, PostgreSQL, piper) удобнее поднять через compose:
+Infrastructure (RabbitMQ, PostgreSQL, TTS) удобнее поднять через compose:
 
 ```bash
 docker compose up rabbitmq postgres tts
