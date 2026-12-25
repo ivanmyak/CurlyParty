@@ -55,7 +55,8 @@ internal class Program
                     GatewayIntents = GatewayIntents.Guilds |
                                      GatewayIntents.GuildMembers |
                                      GatewayIntents.GuildVoiceStates |
-                                     GatewayIntents.GuildPresences
+                                     GatewayIntents.GuildPresences |
+                                     GatewayIntents.DirectMessages
                 };
 
                 services.AddSingleton(socketConfig);
@@ -87,6 +88,7 @@ internal class Program
                 services.AddSingleton<ITranslate, TranslationService>();
                 services.AddSingleton<IVoiceQueue, VoiceQueueService>();
                 services.AddSingleton<IVoiceTemplate, VoiceTemplateService>();
+                services.AddSingleton<DiscordBacklogService>();
             })
             .Build();
 
@@ -105,6 +107,7 @@ internal class Program
 
         host.Services.GetRequiredService<MoveUserManager>();
         host.Services.GetRequiredService<LoggingService>();
+        host.Services.GetRequiredService<DiscordBacklogService>();
 
         client.Log += (msg) =>
         {

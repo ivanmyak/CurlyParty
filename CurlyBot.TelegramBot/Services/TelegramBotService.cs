@@ -2,6 +2,7 @@ using Telegram.Bot;
 using Telegram.Bot.Polling;
 using Telegram.Bot.Types;
 using Telegram.Bot.Types.Enums;
+using CurlyBot.Contracts;
 using CurlyBot.TelegramBot.Options;
 using CurlyBot.TelegramBot.Services;
 using Microsoft.Extensions.Options;
@@ -19,6 +20,10 @@ public sealed class TelegramBotService(
     ILogger<TelegramBotService> logger) : BackgroundService
 {
     private readonly TelegramOptions _options = options.Value;
+
+    // Момент запуска сервиса: всё, что отправлено до него, пришло из накопленной
+    // очереди Telegram и помечается как отставшее.
+    private readonly DateTimeOffset _startedAt = DateTimeOffset.UtcNow;
 
     private static readonly BotCommand[] Commands =
     {
@@ -78,6 +83,23 @@ public sealed class TelegramBotService(
 
             if (update.CallbackQuery is { } callbackQuery)
             {
+                if (callbackQuery.Message is { } callbackMessage)
+                {
+                    var sentAt = ToUtcOffset(callbackMessage.Date);
+                    if (LateMessage.IsLate(sentAt, _startedAt))
+                    {
+                        logger.LogInformation(
+                            "Обрабатывается отставшая кнопка от {SentAt} в чате {ChatId}",
+                            LateMessage.FormatTimestamp(sentAt),
+                            callbackMessage.Chat.Id);
+                        var callbackSender = scope.ServiceProvider.GetRequiredService<TelegramSender>();
+                        await callbackSender.TrySendTextAsync(
+                            callbackMessage.Chat.Id,
+                            LateMessage.Notice(sentAt),
+                            cancellationToken: cancellationToken);
+                    }
+                }
+
                 var talkDialog = scope.ServiceProvider.GetRequiredService<TelegramTalkDialogHandler>();
                 if (await talkDialog.HandleCallbackAsync(callbackQuery, cancellationToken))
                     return;
@@ -91,6 +113,20 @@ public sealed class TelegramBotService(
                 return;
 
             var sender = scope.ServiceProvider.GetRequiredService<TelegramSender>();
+
+            var messageSentAt = ToUtcOffset(message.Date);
+            if (LateMessage.IsLate(messageSentAt, _startedAt))
+            {
+                logger.LogInformation(
+                    "Обрабатывается отставшее сообщение {MessageId} от {SentAt}",
+                    message.Id,
+                    LateMessage.FormatTimestamp(messageSentAt));
+                await sender.TrySendTextAsync(
+                    message.Chat.Id,
+                    LateMessage.Notice(messageSentAt),
+                    cancellationToken: cancellationToken);
+            }
+
             await sender.EnsureAccountAsync(from, cancellationToken);
 
             var dialogs = scope.ServiceProvider.GetRequiredService<TalkDialogState>();
@@ -139,6 +175,9 @@ public sealed class TelegramBotService(
                 update.Id);
         }
     }
+
+    private static DateTimeOffset ToUtcOffset(DateTime timestamp)
+        => new(DateTime.SpecifyKind(timestamp, DateTimeKind.Utc));
 
     private static bool IsKnownCommand(string text)
     {
