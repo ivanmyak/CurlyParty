@@ -286,7 +286,8 @@ TTS-движок — собственный контейнер `tts-engine` (`py
 
 | Область | Что проверяется |
 | --- | --- |
-| `Contracts` и разбор команд Telegram | `AccountQuery`, `AccountPeople`, `SplitCommand`, `ParseFlags`, `LooksLikeReference` |
+| `Contracts` и разбор команд Telegram | `AccountQuery`, `AccountPeople`, `SplitCommand`, `ParseFlags`, `LooksLikeReference`, `LateMessage` |
+| `CurlyBot.TelegramBot` | `TelegramSender` (доставка, блокировки, голос), `TelegramTalkDialogHandler` (мастер `/talk`, кнопки, голос, получатели), `TalkDialogState` |
 | `CurlyBot.Messaging` | публикация JSON в RabbitMQ, обработка события consumer'ом, отправка ошибки в DLQ |
 | `CurlyBot.IdentityService` | `IdentityStore` на PostgreSQL, `LinkService`: поиск, связка, подтверждение, отказ, cooldown, административная связка и разрыв |
 
