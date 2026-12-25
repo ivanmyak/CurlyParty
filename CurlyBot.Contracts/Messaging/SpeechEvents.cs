@@ -5,7 +5,8 @@ public sealed record SpeechRequested(
     Guid RequestId,
     string Text,
     string ReplyTo,
-    DateTimeOffset RequestedAt);
+    DateTimeOffset RequestedAt,
+    string? Voice = null);
 
 /// <summary>
 ///     Единый ответ TTS-сервиса. Success=false означает, что синтез не удался,

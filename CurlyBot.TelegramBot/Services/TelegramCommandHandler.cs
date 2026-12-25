@@ -267,7 +267,7 @@ public sealed class TelegramCommandHandler(
 
         try
         {
-            speechResult = await speech.SynthesizeAsync(text, cancellationToken);
+            speechResult = await speech.SynthesizeAsync(text, voice: null, cancellationToken);
         }
         catch (Exception ex)
         {

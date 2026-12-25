@@ -26,12 +26,16 @@ public sealed class SpeechRequestHandler(
         try
         {
             logger.LogInformation(
-                "TTS-запрос {RequestId}: {Length} символов, reply={ReplyTo}",
+                "TTS-запрос {RequestId}: {Length} символов, голос={Voice}, reply={ReplyTo}",
                 integrationEvent.RequestId,
                 integrationEvent.Text.Length,
+                integrationEvent.Voice ?? "<по умолчанию>",
                 integrationEvent.ReplyTo);
 
-            var result = await synthesis.SynthesizeAsync(integrationEvent.Text, cancellationToken);
+            var result = await synthesis.SynthesizeAsync(
+                integrationEvent.Text,
+                integrationEvent.Voice,
+                cancellationToken);
 
             await publisher.PublishAsync(
                 integrationEvent.ReplyTo,

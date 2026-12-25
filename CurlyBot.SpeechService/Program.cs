@@ -1,5 +1,6 @@
 using CurlyBot.Contracts.Messaging;
 using CurlyBot.Messaging;
+using CurlyBot.Contracts.Tts;
 using CurlyBot.SpeechService.Handlers;
 using CurlyBot.SpeechService.Options;
 using CurlyBot.SpeechService.Services;
@@ -30,7 +31,9 @@ app.MapGet("/health", () => Results.Ok(new
     status = "ok",
     service = "speech",
     engine = speech.EngineUrl,
-    output = Path.GetFullPath(speech.OutputPath)
+    output = Path.GetFullPath(speech.OutputPath),
+    defaultVoice = speech.VoiceModel,
+    voices = TtsVoices.All.Select(voice => new { voice.Id, voice.DisplayName, voice.ModelFile })
 }));
 
 app.Run();

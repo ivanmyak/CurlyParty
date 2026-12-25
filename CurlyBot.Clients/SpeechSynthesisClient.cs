@@ -42,11 +42,13 @@ public sealed class SpeechSynthesisClient : IIntegrationEventHandler<SpeechCompl
 
     /// <summary>Отправляет текст на синтез и ожидает готовое аудио.</summary>
     /// <param name="text">Текст для озвучивания.</param>
+    /// <param name="voice">Выбранный голос TTS (null — голос сервиса по умолчанию).</param>
     /// <param name="cancellationToken">Токен отмены ожидания.</param>
     /// <returns>Результат синтеза речи.</returns>
     /// <exception cref="TimeoutException">TTS-сервис не ответил за отведённое время.</exception>
     public async Task<SpeechSynthesisResult> SynthesizeAsync(
         string text,
+        string? voice = null,
         CancellationToken cancellationToken = default)
     {
         var requestId = Guid.NewGuid();
@@ -60,7 +62,7 @@ public sealed class SpeechSynthesisClient : IIntegrationEventHandler<SpeechCompl
         {
             await _publisher.PublishAsync(
                 RabbitTopology.SpeechRequestRoutingKey,
-                new SpeechRequested(requestId, text, _options.ReplyQueue, DateTimeOffset.UtcNow),
+                new SpeechRequested(requestId, text, _options.ReplyQueue, DateTimeOffset.UtcNow, voice),
                 cancellationToken);
 
             _logger.LogInformation(

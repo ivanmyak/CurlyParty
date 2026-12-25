@@ -134,8 +134,13 @@ services:
 
   tts:
     container_name: curlyparty-tts-container
-    image: artibex/piper-http
+    image: ${DOCKER_REGISTRY-}curlyparty-tts
+    build:
+      context: .
+      dockerfile: tts-engine/Dockerfile
     restart: unless-stopped
+    environment:
+      TTS_DEFAULT_VOICE: ru_RU-denis-medium.onnx
     volumes:
       - ./models/tts-models:/app/models
 

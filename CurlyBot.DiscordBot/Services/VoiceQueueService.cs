@@ -23,10 +23,12 @@ namespace CurlyBot.DiscordBot.Services
 
         private readonly ConcurrentQueue<VoiceQueueItem> _queue = new();
         private readonly SemaphoreSlim _signal = new(0);
-
         private readonly ConcurrentDictionary<ulong, (IAudioClient Client, ulong ChannelId)> _connections = new();
 
         private readonly int _delayBetweenMessagesMs;
+        private readonly int _connectTimeoutSeconds;
+        private readonly int _playbackTimeoutSeconds;
+        private readonly int _playbackBufferMs;
 
         public VoiceQueueService(
             IConfiguration config,
@@ -44,19 +46,25 @@ namespace CurlyBot.DiscordBot.Services
             _templates = templates;
             _logger = logger;
 
-            var debounceDelayMillisecondsStr = config["VoiceSettings:DebounceDelayMilliseconds"];
-
-            if (!int.TryParse(debounceDelayMillisecondsStr, out _delayBetweenMessagesMs) || _delayBetweenMessagesMs <= 0)
-            {
-                _delayBetweenMessagesMs = 200;
-                _logger.LogWarning("[VOICEINIT] VoiceSettings:DebounceDelayMilliseconds отсутствует или некорректен. Используем значение по умолчанию: 200");
-            }
-            else
-            {
-                _logger.LogInformation("[VOICEINIT] DebounceDelayMilliseconds загружен из конфигурации: {Value}", _delayBetweenMessagesMs);
-            }
+            _delayBetweenMessagesMs = ReadPositiveInt(config, "VoiceSettings:DebounceDelayMilliseconds", 200, _logger);
+            _connectTimeoutSeconds = ReadPositiveInt(config, "VoiceSettings:ConnectTimeoutSeconds", 20, _logger);
+            _playbackTimeoutSeconds = ReadPositiveInt(config, "VoiceSettings:PlaybackTimeoutSeconds", 120, _logger);
+            _playbackBufferMs = ReadPositiveInt(config, "VoiceSettings:PlaybackBufferMilliseconds", 1000, _logger);
 
             Task.Run(ProcessQueueAsync);
+        }
+
+        private static int ReadPositiveInt(IConfiguration config, string key, int defaultValue, ILogger logger)
+        {
+            var raw = config[key];
+            if (!int.TryParse(raw, out var value) || value <= 0)
+            {
+                logger.LogWarning("[VOICEINIT] {Key} отсутствует или некорректен. Используем значение по умолчанию: {Default}", key, defaultValue);
+                return defaultValue;
+            }
+
+            logger.LogInformation("[VOICEINIT] {Key} загружен из конфигурации: {Value}", key, value);
+            return value;
         }
 
         // ================================
@@ -98,13 +106,15 @@ namespace CurlyBot.DiscordBot.Services
             SocketUser sender,
             string text,
             bool forceDM = false,
-            SocketUser? recipient = null)
+            SocketUser? recipient = null,
+            string? voice = null)
         {
             _logger.LogInformation(
-                "[VOICEDMQUEUE] sender={Sender}({SenderId}), recipient={Recipient}, forceDM={Force}, text=\"{Text}\"",
+                "[VOICEDMQUEUE] sender={Sender}({SenderId}), recipient={Recipient}, forceDM={Force}, voice={Voice}, text=\"{Text}\"",
                 sender.Username, sender.Id,
                 recipient?.Username ?? "<null>",
                 forceDM,
+                voice ?? "<default>",
                 text
             );
 
@@ -115,25 +125,18 @@ namespace CurlyBot.DiscordBot.Services
             // === 1. Попытка в голосовой канал (если не forceDM) ===
             if (!forceDM && recipient is SocketGuildUser { VoiceChannel: not null } recipientGuildUser)
             {
+                // Голосовая озвучка и копия/fallback в личку выполняются после
+                // результата воспроизведения в PlayToVoiceChannelAsync.
                 _queue.Enqueue(new VoiceQueueItem
                 {
                     Channel = recipientGuildUser.VoiceChannel,
                     Text = text,
+                    Voice = voice,
                     Sender = sender,
                     Recipient = recipient
                 });
 
-                // DM отправителю (копия)
-                _queue.Enqueue(new VoiceQueueItem
-                {
-                    DmUser = sender,
-                    Text = text,
-                    ForceDM = true,
-                    Sender = sender,
-                    Recipient = recipient
-                });
-
-                _signal.Release(2);
+                _signal.Release(1);
                 return Task.CompletedTask;
             }
 
@@ -144,6 +147,7 @@ namespace CurlyBot.DiscordBot.Services
                 {
                     DmUser = sender,
                     Text = text,
+                    Voice = voice,
                     ForceDM = true,
                     Sender = sender,
                     Recipient = recipient
@@ -158,6 +162,7 @@ namespace CurlyBot.DiscordBot.Services
             {
                 DmUser = recipient,
                 Text = text,
+                Voice = voice,
                 ForceDM = true,
                 Sender = sender,
                 Recipient = recipient
@@ -167,6 +172,7 @@ namespace CurlyBot.DiscordBot.Services
             {
                 DmUser = sender,
                 Text = text,
+                Voice = voice,
                 ForceDM = true,
                 Sender = sender,
                 Recipient = recipient
@@ -228,8 +234,9 @@ namespace CurlyBot.DiscordBot.Services
 
                     if (!ChannelHasRealUsers(item.Channel))
                     {
-                        _logger.LogInformation("[VOICEPROCQUEUE] Канал {Channel} пуст, пропускаем: {Text}",
+                        _logger.LogInformation("[VOICEPROCQUEUE] Канал {Channel} пуст, отправляем в личку: {Text}",
                             item.Channel.Name, item.Text);
+                        await FallbackToDmAsync(item);
                         continue;
                     }
 
@@ -267,7 +274,7 @@ namespace CurlyBot.DiscordBot.Services
         // ================================
         //  DM-ОТПРАВКА
         // ================================
-        private async Task HandleDmItemAsync(VoiceQueueItem item)
+        private async Task HandleDmItemAsync(VoiceQueueItem item, SpeechSynthesisResult? speech = null)
         {
             var dmUser = item.DmUser;
             if (dmUser is null)
@@ -278,7 +285,15 @@ namespace CurlyBot.DiscordBot.Services
 
             _logger.LogInformation("[VOICEDMHANDLER] DM → {User}", dmUser.Username);
 
-            var speech = await _speech.SynthesizeAsync(item.Text);
+            try
+            {
+                speech ??= await _speech.SynthesizeAsync(item.Text, item.Voice);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "[VOICEDMHANDLER] Не удалось синтезировать речь для {User}", dmUser.Username);
+                return;
+            }
 
             try
             {
@@ -362,45 +377,222 @@ namespace CurlyBot.DiscordBot.Services
                     return existing.Client;
                 }
 
-                try { await existing.Client.StopAsync(); } catch { }
-                _connections.TryRemove(channel.GuildId, out _);
+                await DisconnectGuildSafeAsync(channel.GuildId);
             }
 
-            var client = await channel.ConnectAsync(selfDeaf: true);
+            _logger.LogInformation(
+                "[VOICECONNECT] Подключаемся к каналу {Channel} ({ChannelId}) сервера {GuildId}",
+                channel.Name,
+                channel.Id,
+                channel.GuildId);
+
+            IAudioClient client;
+            try
+            {
+                client = await channel.ConnectAsync(selfDeaf: true)
+                    .WaitAsync(TimeSpan.FromSeconds(_connectTimeoutSeconds));
+            }
+            catch (TimeoutException)
+            {
+                _logger.LogError(
+                    "[VOICECONNECT] Подключение к каналу {Channel} не завершилось за {Timeout} сек.",
+                    channel.Name,
+                    _connectTimeoutSeconds);
+                throw;
+            }
+
             _connections[channel.GuildId] = (client, channel.Id);
+            _logger.LogInformation(
+                "[VOICECONNECT] Подключение к каналу {Channel} установлено (состояние {State})",
+                channel.Name,
+                client.ConnectionState);
             return client;
+        }
+
+        private async Task DisconnectGuildSafeAsync(ulong guildId)
+        {
+            if (!_connections.TryRemove(guildId, out var existing))
+                return;
+
+            try
+            {
+                await existing.Client.StopAsync();
+            }
+            catch (Exception ex)
+            {
+                _logger.LogDebug(ex, "[VOICECONNECT] Ошибка отключения от сервера {GuildId}", guildId);
+            }
         }
 
         private async Task PlayToVoiceChannelAsync(VoiceQueueItem item)
         {
-            var audioClient = await GetOrConnectAsync(item.Channel!);
+            var channel = item.Channel!;
 
-            var speech = await _speech.SynthesizeAsync(item.Text);
-
-            using var ffmpeg = Process.Start(new ProcessStartInfo
+            // Синтез выполняем до подключения: если TTS недоступен, голосовой канал
+            // не занимаем и сразу отправляем озвучку в личку (когда получим аудио).
+            SpeechSynthesisResult speech;
+            try
             {
-                FileName = "ffmpeg",
-                Arguments = $"-hide_banner -loglevel panic -i \"{speech.WavPath}\" -ac 2 -f s16le -ar 48000 pipe:1",
-                UseShellExecute = false,
-                RedirectStandardOutput = true
-            }) ?? throw new InvalidOperationException("Не удалось запустить ffmpeg");
+                speech = await _speech.SynthesizeAsync(item.Text, item.Voice);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(
+                    ex,
+                    "[VOICEPLAY] Ошибка синтеза речи для канала {Channel} ({Text})",
+                    channel.Name,
+                    item.Text);
+                return;
+            }
 
-            using var output = ffmpeg.StandardOutput.BaseStream;
-            using var discord = audioClient.CreatePCMStream(AudioApplication.Mixed, bufferMillis: 1);
+            IAudioClient audioClient;
+            try
+            {
+                audioClient = await GetOrConnectAsync(channel);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "[VOICEPLAY] Не удалось подключиться к каналу {Channel}", channel.Name);
+                await FallbackToDmAsync(item, speech);
+                return;
+            }
 
             try
             {
-                await output.CopyToAsync(discord);
+                await StreamSpeechAsync(audioClient, speech.WavPath);
+                _logger.LogInformation(
+                    "[VOICEPLAY] Озвучка воспроизведена в канале {Channel} (состояние {State})",
+                    channel.Name,
+                    audioClient.ConnectionState);
+
+                if (!ChannelHasRealUsers(channel))
+                    await DisconnectGuildSafeAsync(channel.GuildId);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "[VOICEPLAY] Ошибка воспроизведения в канале {Channel}", channel.Name);
+                // Сбрасываем сломанное голосовое соединение, чтобы следующая задача
+                // начиналась с чистого подключения.
+                await DisconnectGuildSafeAsync(channel.GuildId);
+                await FallbackToDmAsync(item, speech);
+                return;
+            }
+
+            // Как в Telegram: после успешной озвучки в канале дублируем её отправителю в ЛС.
+            if (item.Sender is { } sender)
+            {
+                await HandleDmItemAsync(
+                    new VoiceQueueItem
+                    {
+                        DmUser = sender,
+                        Text = item.Text,
+                        Voice = item.Voice,
+                        ForceDM = true,
+                        Sender = sender,
+                        Recipient = item.Recipient ?? sender
+                    },
+                    speech);
+            }
+        }
+
+        private async Task StreamSpeechAsync(IAudioClient audioClient, string wavPath)
+        {
+            using var ffmpeg = Process.Start(new ProcessStartInfo
+            {
+                FileName = "ffmpeg",
+                Arguments = $"-hide_banner -loglevel error -i \"{wavPath}\" -ac 2 -f s16le -ar 48000 pipe:1",
+                UseShellExecute = false,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                CreateNoWindow = true
+            }) ?? throw new InvalidOperationException("Не удалось запустить ffmpeg");
+
+            try
+            {
+                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(_playbackTimeoutSeconds));
+                using var output = ffmpeg.StandardOutput.BaseStream;
+
+                // bufferMillis=1 приводил к голоданию буфера и зависанию потока
+                // при DAVE-шифровании и нескольких слушателях. Используем запас.
+                using var discord = audioClient.CreatePCMStream(
+                    AudioApplication.Music,
+                    bufferMillis: _playbackBufferMs);
+
+                await output.CopyToAsync(discord, timeout.Token);
+                await discord.FlushAsync(timeout.Token);
+
+                var stderr = await ffmpeg.StandardError.ReadToEndAsync(CancellationToken.None);
+                if (!string.IsNullOrWhiteSpace(stderr))
+                    _logger.LogDebug("[VOICEPLAY] ffmpeg: {Stderr}", stderr);
+            }
+            catch (OperationCanceledException) when (ffmpeg is not null)
+            {
+                throw new TimeoutException(
+                    $"Воспроизведение не завершилось за {_playbackTimeoutSeconds} сек.");
             }
             finally
             {
-                await discord.FlushAsync();
+                try
+                {
+                    if (!ffmpeg.HasExited)
+                        ffmpeg.Kill(entireProcessTree: true);
+                }
+                catch
+                {
+                    // ignored
+                }
+            }
+        }
+
+        private async Task FallbackToDmAsync(VoiceQueueItem item, SpeechSynthesisResult? speech = null)
+        {
+            var primary = item.Recipient ?? item.Sender;
+            if (primary is null)
+            {
+                _logger.LogWarning("[VOICEFALLBACK] Некуда отправить fallback: нет получателя и отправителя");
+                return;
             }
 
-            if (item.Channel is { } channel && !ChannelHasRealUsers(channel))
+            if (speech is null)
             {
-                await audioClient.StopAsync();
-                _connections.TryRemove(item.Channel.GuildId, out _);
+                try
+                {
+                    speech = await _speech.SynthesizeAsync(item.Text, item.Voice);
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogError(ex, "[VOICEFALLBACK] Не удалось синтезировать речь для ЛС");
+                    return;
+                }
+            }
+
+            var sender = item.Sender ?? primary;
+
+            await HandleDmItemAsync(
+                new VoiceQueueItem
+                {
+                    DmUser = primary,
+                    Text = item.Text,
+                    Voice = item.Voice,
+                    ForceDM = true,
+                    Sender = sender,
+                    Recipient = primary
+                },
+                speech);
+
+            if (sender.Id != primary.Id)
+            {
+                await HandleDmItemAsync(
+                    new VoiceQueueItem
+                    {
+                        DmUser = sender,
+                        Text = item.Text,
+                        Voice = item.Voice,
+                        ForceDM = true,
+                        Sender = sender,
+                        Recipient = primary
+                    },
+                    speech);
             }
         }
 

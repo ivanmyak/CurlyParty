@@ -25,5 +25,8 @@ namespace CurlyBot.DiscordBot.Classes
 
         // Пользователь-назначение
         public SocketUser? Recipient { get; set; }
+
+        // Выбранный голос TTS (null — голос по умолчанию)
+        public string? Voice { get; set; }
     }
 }

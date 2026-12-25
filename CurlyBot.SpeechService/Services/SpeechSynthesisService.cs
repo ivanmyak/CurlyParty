@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text;
+using CurlyBot.Contracts.Tts;
 using CurlyBot.SpeechService.Options;
 using Microsoft.Extensions.Options;
 
@@ -24,20 +25,25 @@ public sealed class SpeechSynthesisService(
     private readonly SpeechOptions _options = options.Value;
     private readonly SemaphoreSlim _gate = new(1, 1);
 
-    /// <summary>Синтезирует речь, используя кэш по хэшу текста.</summary>
+    /// <summary>Синтезирует речь, используя кэш по хэшу текста и голоса.</summary>
     /// <param name="text">Текст для озвучивания.</param>
+    /// <param name="voice">Идентификатор или файл модели голоса (null — голос по умолчанию).</param>
     /// <param name="cancellationToken">Токен отмены.</param>
     /// <returns>Пути к готовым файлам и размер аудио.</returns>
-    /// <exception cref="ArgumentException">Текст пуст.</exception>
-    public async Task<SynthesizedAudio> SynthesizeAsync(string text, CancellationToken cancellationToken)
+    /// <exception cref="ArgumentException">Текст пуст или голос неизвестен.</exception>
+    public async Task<SynthesizedAudio> SynthesizeAsync(
+        string text,
+        string? voice,
+        CancellationToken cancellationToken)
     {
         if (string.IsNullOrWhiteSpace(text))
             throw new ArgumentException("Текст для озвучки пуст.", nameof(text));
 
+        var model = ResolveModel(voice);
         var outputPath = Path.GetFullPath(_options.OutputPath);
         Directory.CreateDirectory(outputPath);
 
-        var hash = GetHash(text);
+        var hash = GetHash(model, text);
         var wavPath = Path.Combine(outputPath, $"{hash}.wav");
         var oggPath = Path.Combine(outputPath, $"{hash}.ogg");
 
@@ -48,7 +54,7 @@ public sealed class SpeechSynthesisService(
         try
         {
             if (!File.Exists(wavPath))
-                await DownloadWavAsync(text, wavPath, cancellationToken);
+                await DownloadWavAsync(text, model, wavPath, cancellationToken);
 
             if (!File.Exists(oggPath))
                 await TryConvertToOggAsync(wavPath, oggPath, cancellationToken);
@@ -61,13 +67,36 @@ public sealed class SpeechSynthesisService(
         }
     }
 
-    private async Task DownloadWavAsync(string text, string wavPath, CancellationToken cancellationToken)
+    private string ResolveModel(string? voice)
+    {
+        if (string.IsNullOrWhiteSpace(voice))
+            return _options.VoiceModel;
+
+        var known = TtsVoices.Find(voice);
+        if (known is not null)
+            return known.ModelFile;
+
+        // Разрешаем явно указать установленный файл модели, но не выходя за каталог моделей.
+        var candidate = Path.GetFileName(voice.Trim());
+        if (candidate.EndsWith(".onnx", StringComparison.OrdinalIgnoreCase))
+            return candidate;
+
+        throw new ArgumentException(
+            $"Неизвестный голос «{voice}». Доступны: {TtsVoices.DescribeAll()}.",
+            nameof(voice));
+    }
+
+    private async Task DownloadWavAsync(
+        string text,
+        string model,
+        string wavPath,
+        CancellationToken cancellationToken)
     {
         var client = httpClientFactory.CreateClient("tts-engine");
-        var url = $"/?text={Uri.EscapeDataString(text)}";
+        var url = $"/?text={Uri.EscapeDataString(text)}&voice={Uri.EscapeDataString(model)}";
         var tempPath = $"{wavPath}.{Guid.NewGuid():N}.tmp";
 
-        logger.LogInformation("TTS: генерируем новый файл {WavPath}", wavPath);
+        logger.LogInformation("TTS: генерируем новый файл {WavPath} голосом {Model}", wavPath, model);
 
         try
         {
@@ -142,9 +171,9 @@ public sealed class SpeechSynthesisService(
         return await Task.FromResult(new SynthesizedAudio(wavPath, oggPath, info.Length));
     }
 
-    private string GetHash(string text)
+    private string GetHash(string model, string text)
     {
-        var bytes = Encoding.UTF8.GetBytes($"{_options.VoiceModel}|{text}");
+        var bytes = Encoding.UTF8.GetBytes($"{model}|{text}");
         return Convert.ToHexString(SHA256.HashData(bytes));
     }
 

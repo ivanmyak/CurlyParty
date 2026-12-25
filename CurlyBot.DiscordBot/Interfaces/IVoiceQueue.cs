@@ -49,7 +49,8 @@ namespace CurlyBot.DiscordBot.Interfaces
         /// </param>
         /// <param name="forceDM">По умолчанию - голосой канал, потом личка. Если True - сразу и только в личку</param>
         /// <param name="recipient">кому отправляем</param>
+        /// <param name="voice">выбранный голос TTS (null — голос по умолчанию)</param>
         Task EnqueueDirectMessageAsync(SocketUser sender, string text, bool forceDM = false,
-    SocketUser? recipient = null);
+    SocketUser? recipient = null, string? voice = null);
     }
 }

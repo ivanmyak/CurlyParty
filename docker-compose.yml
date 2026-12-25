@@ -137,9 +137,16 @@ services:
         condition: service_started
 
   tts:
+    # Свой образ: Piper TTS с HTTP API и выбором голоса через ?voice=...
+    # (artibex/piper-http не поддерживает смену голоса в запросе).
     container_name: curlyparty-tts-container
-    image: artibex/piper-http
+    image: ${DOCKER_REGISTRY-}curlyparty-tts
+    build:
+      context: .
+      dockerfile: tts-engine/Dockerfile
     restart: unless-stopped
+    environment:
+      TTS_DEFAULT_VOICE: ru_RU-denis-medium.onnx
     volumes:
       - ./models/tts-models:/app/models
     ports:
