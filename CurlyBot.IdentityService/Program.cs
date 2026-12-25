@@ -1,4 +1,6 @@
-﻿using CurlyBot.Contracts.Identity;
+﻿using System.Security.Cryptography;
+using System.Text;
+using CurlyBot.Contracts.Identity;
 using CurlyBot.IdentityService.Data;
 using CurlyBot.IdentityService.Options;
 using CurlyBot.IdentityService.Services;
@@ -23,6 +25,28 @@ var app = builder.Build();
 await InitializeDatabaseAsync(app.Services, app.Logger);
 
 app.MapGet("/health", () => Results.Ok(new { status = "ok", service = "identity" }));
+
+// Внутренние эндпоинты /api/* защищены общим ключом X-Api-Key, если он задан.
+// /health остаётся открытым для проверок docker и мониторинга.
+var internalApiKey = builder.Configuration["IdentityService:ApiKey"];
+if (!string.IsNullOrWhiteSpace(internalApiKey))
+{
+    app.Use(async (context, next) =>
+    {
+        if (context.Request.Path.StartsWithSegments("/api", StringComparison.OrdinalIgnoreCase))
+        {
+            var provided = context.Request.Headers["X-Api-Key"].ToString();
+            if (!ApiKeysMatch(provided, internalApiKey))
+            {
+                context.Response.StatusCode = StatusCodes.Status401Unauthorized;
+                await context.Response.WriteAsJsonAsync(new { error = "Неверный или отсутствующий API-ключ." });
+                return;
+            }
+        }
+
+        await next();
+    });
+}
 
 app.MapPost("/api/accounts/upsert", async (
     UpsertAccountRequest request,
@@ -137,6 +161,13 @@ app.MapPost("/api/admin/unlink", async (
     Results.Ok(await links.UnlinkAsync(request, cancellationToken)));
 
 app.Run();
+
+static bool ApiKeysMatch(string provided, string expected)
+{
+    var providedHash = SHA256.HashData(Encoding.UTF8.GetBytes(provided));
+    var expectedHash = SHA256.HashData(Encoding.UTF8.GetBytes(expected));
+    return CryptographicOperations.FixedTimeEquals(providedHash, expectedHash);
+}
 
 static async Task InitializeDatabaseAsync(IServiceProvider services, ILogger logger)
 {

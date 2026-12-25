@@ -16,14 +16,17 @@ public sealed class IdentityApiTests(PostgresFixture fixture) : IAsyncLifetime
     public async Task InitializeAsync()
     {
         await fixture.ResetAsync();
+        Environment.SetEnvironmentVariable("IdentityService__ApiKey", "test-internal-key");
         _factory = new IdentityApiFactory();
         _client = _factory.CreateClient();
+        _client.DefaultRequestHeaders.Add("X-Api-Key", "test-internal-key");
     }
 
     public async Task DisposeAsync()
     {
         _client.Dispose();
         await _factory.DisposeAsync();
+        Environment.SetEnvironmentVariable("IdentityService__ApiKey", null);
     }
 
     private sealed class IdentityApiFactory : WebApplicationFactory<IdentityApiMarker>
@@ -63,6 +66,27 @@ public sealed class IdentityApiTests(PostgresFixture fixture) : IAsyncLifetime
         var body = await response.Content.ReadAsStringAsync();
         Assert.Contains("\"status\":\"ok\"", body);
         Assert.Contains("identity", body);
+    }
+
+    [Fact]
+    public async Task Api_RequiresMatchingApiKey_ButHealthIsOpen()
+    {
+        _client.DefaultRequestHeaders.Remove("X-Api-Key");
+
+        var health = await _client.GetAsync("/health");
+        Assert.Equal(HttpStatusCode.OK, health.StatusCode);
+
+        var missing = await _client.GetAsync("/api/accounts/suggest?query=");
+        Assert.Equal(HttpStatusCode.Unauthorized, missing.StatusCode);
+
+        _client.DefaultRequestHeaders.Add("X-Api-Key", "wrong-key");
+        var wrong = await _client.GetAsync("/api/accounts/suggest?query=");
+        Assert.Equal(HttpStatusCode.Unauthorized, wrong.StatusCode);
+
+        _client.DefaultRequestHeaders.Remove("X-Api-Key");
+        _client.DefaultRequestHeaders.Add("X-Api-Key", "test-internal-key");
+        var valid = await _client.GetAsync("/api/accounts/suggest?query=");
+        Assert.Equal(HttpStatusCode.OK, valid.StatusCode);
     }
 
     [Fact]

@@ -48,6 +48,7 @@ services:
     restart: unless-stopped
     environment:
       ASPNETCORE_URLS: http://+:8080
+      IdentityService__ApiKey: ${CURLYPARTY_API_KEY:-curlyparty_internal_key}
       ConnectionStrings__Postgres: Host=postgres;Port=5432;Database=curlyparty;Username=curlyparty;Password=curlyparty_dev
       RabbitMq__Host: rabbitmq
       RabbitMq__Port: "5672"
@@ -97,6 +98,7 @@ services:
     restart: unless-stopped
     environment:
       IdentityService__BaseUrl: http://identity:8080
+      IdentityService__ApiKey: ${CURLYPARTY_API_KEY:-curlyparty_internal_key}
       RabbitMq__Host: rabbitmq
       RabbitMq__Port: "5672"
       RabbitMq__UserName: curlyparty
@@ -122,6 +124,7 @@ services:
     restart: unless-stopped
     environment:
       IdentityService__BaseUrl: http://identity:8080
+      IdentityService__ApiKey: ${CURLYPARTY_API_KEY:-curlyparty_internal_key}
       RabbitMq__Host: rabbitmq
       RabbitMq__Port: "5672"
       RabbitMq__UserName: curlyparty

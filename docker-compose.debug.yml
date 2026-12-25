@@ -1,4 +1,4 @@
-# Дебаговая оркестрация CurlyParty.
+﻿# Дебаговая оркестрация CurlyParty.
 #
 # Отличия от основного docker-compose.yml:
 #   * нет локального PostgreSQL — используется внешний `postgresdb`
@@ -43,6 +43,7 @@ services:
     restart: unless-stopped
     environment:
       ASPNETCORE_URLS: http://+:8080
+      IdentityService__ApiKey: ${CURLYPARTY_API_KEY:-curlyparty_internal_key}
       ConnectionStrings__Postgres: Host=${CURLYPARTY_DB_HOST:-postgresdb};Port=${CURLYPARTY_DB_PORT:-5432};Database=${CURLYPARTY_DB_NAME:-curlypartydb};Username=${CURLYPARTY_DB_USER:-curlyparty};Password=${CURLYPARTY_DB_PASSWORD:-curlyparty_dev}
       RabbitMq__Host: rabbitmq
       RabbitMq__Port: "5672"
@@ -93,6 +94,7 @@ services:
     restart: unless-stopped
     environment:
       IdentityService__BaseUrl: http://identity:8080
+      IdentityService__ApiKey: ${CURLYPARTY_API_KEY:-curlyparty_internal_key}
       RabbitMq__Host: rabbitmq
       RabbitMq__Port: "5672"
       RabbitMq__UserName: curlyparty
@@ -118,6 +120,7 @@ services:
     restart: unless-stopped
     environment:
       IdentityService__BaseUrl: http://identity:8080
+      IdentityService__ApiKey: ${CURLYPARTY_API_KEY:-curlyparty_internal_key}
       RabbitMq__Host: rabbitmq
       RabbitMq__Port: "5672"
       RabbitMq__UserName: curlyparty

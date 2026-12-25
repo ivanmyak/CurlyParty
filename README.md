@@ -177,6 +177,7 @@ Host=postgresdb;Port=5432;Database=curlypartydb;Username=curlyparty;Password=cur
 | `TelegramToken` | Токен Telegram-бота |
 | `Telegram__AdminUserIds__0`, `...__1` | Telegram ID администраторов |
 | `IdentityService__BaseUrl` | Адрес IdentityService (в compose — `http://identity:8080`) |
+| `IdentityService__ApiKey` / `CURLYPARTY_API_KEY` | Общий API-ключ внутренних эндпоинтов `/api/*` (заголовок `X-Api-Key`); пустой отключает проверку, `/health` всегда открыт |
 | `ConnectionStrings__Postgres` | Строка подключения PostgreSQL |
 | `CURLYPARTY_DB_HOST`, `CURLYPARTY_DB_PORT` | Внешняя БД для дебагового оркестра (по умолчанию `postgresdb:5432`) |
 | `CURLYPARTY_DB_NAME`, `CURLYPARTY_DB_USER`, `CURLYPARTY_DB_PASSWORD` | База, роль и пароль внешней БД (по умолчанию `curlypartydb`, `curlyparty`, `curlyparty_dev`) |

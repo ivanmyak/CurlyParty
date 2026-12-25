@@ -8,6 +8,9 @@ public sealed class IdentityServiceOptions
 
     /// <summary>Таймаут HTTP-запросов в секундах.</summary>
     public int TimeoutSeconds { get; set; } = 15;
+
+    /// <summary>API-ключ для внутренних эндпоинтов IdentityService (заголовок X-Api-Key).</summary>
+    public string ApiKey { get; set; } = string.Empty;
 }
 
 /// <summary>Настройки клиента синтеза речи через RabbitMQ.</summary>

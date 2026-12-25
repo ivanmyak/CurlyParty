@@ -20,6 +20,8 @@ public static class ClientServiceCollectionExtensions
             var options = sp.GetRequiredService<IOptions<IdentityServiceOptions>>().Value;
             client.BaseAddress = new Uri(options.BaseUrl.TrimEnd('/') + "/");
             client.Timeout = TimeSpan.FromSeconds(options.TimeoutSeconds);
+            if (!string.IsNullOrWhiteSpace(options.ApiKey))
+                client.DefaultRequestHeaders.Add("X-Api-Key", options.ApiKey);
         });
 
         return services;
