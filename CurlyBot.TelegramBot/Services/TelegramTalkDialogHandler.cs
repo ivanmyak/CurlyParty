@@ -1,6 +1,7 @@
 using CurlyBot.Clients;
 using CurlyBot.Contracts;
 using CurlyBot.Contracts.Identity;
+using CurlyBot.Contracts.Tts;
 using CurlyBot.TelegramBot.Options;
 using Microsoft.Extensions.Options;
 using Telegram.Bot;
@@ -288,6 +289,23 @@ public sealed class TelegramTalkDialogHandler(
             return true;
         }
 
+        if (action.StartsWith("voice:", StringComparison.OrdinalIgnoreCase))
+        {
+            var pickedVoice = TtsVoices.Find(action["voice:".Length..]);
+            if (pickedVoice is not null)
+                draft.VoiceId = pickedVoice.Id;
+
+            draft.Step = TalkDialogStep.Menu;
+            draft.Hint = null;
+            await RenderMenuAsync(draft, cancellationToken);
+            dialogs.Touch(draft);
+            await AnswerAsync(
+                callbackQuery.Id,
+                pickedVoice is null ? "Не удалось выбрать голос." : $"Голос: {pickedVoice.DisplayName}",
+                cancellationToken);
+            return true;
+        }
+
         switch (action)
         {
             case "field:text":
@@ -300,6 +318,12 @@ public sealed class TelegramTalkDialogHandler(
                 draft.Step = TalkDialogStep.Target;
                 draft.Hint = null;
                 await RenderTargetStepAsync(draft, string.Empty, null, cancellationToken);
+                break;
+
+            case "field:voice":
+                draft.Step = TalkDialogStep.Menu;
+                draft.Hint = null;
+                await RenderVoiceStepAsync(draft, cancellationToken);
                 break;
 
             case "toggle:personal":
@@ -337,22 +361,25 @@ public sealed class TelegramTalkDialogHandler(
                 var text = draft.Text;
                 var personal = draft.Personal;
                 var currentOnly = draft.CurrentOnly;
+                var voice = draft.VoiceId;
                 dialogs.Remove(chatId, callbackQuery.From.Id);
                 await EditAsync(chatId, message.Id, "Отправляем озвучку…", null, cancellationToken);
                 await AnswerAsync(callbackQuery.Id, "Отправляем…", cancellationToken);
                 answered = true;
 
                 logger.LogInformation(
-                    "[TELEGRAM/TALK] Отправка через мастер: чат {ChatId}, пользователь {UserId}",
+                    "[TELEGRAM/TALK] Отправка через мастер: чат {ChatId}, пользователь {UserId}, голос {Voice}",
                     chatId,
-                    callbackQuery.From.Id);
+                    callbackQuery.From.Id,
+                    voice);
                 await commands.ExecuteTalkAsync(
                     draft.CommandMessage,
                     targetQuery,
                     text!,
                     personal,
                     currentOnly,
-                    cancellationToken);
+                    cancellationToken,
+                    voice);
                 break;
 
             default:
@@ -394,6 +421,41 @@ public sealed class TelegramTalkDialogHandler(
 
         await EditAsync(draft.ChatId, draft.MenuMessageId, text, keyboard, cancellationToken);
         draft.Hint = null;
+    }
+
+    private async Task RenderVoiceStepAsync(TalkDraft draft, CancellationToken cancellationToken)
+    {
+        var current = TtsVoices.Find(draft.VoiceId) ?? TtsVoices.Find(TtsVoices.DefaultId);
+        var text =
+            "🎤 Выберите голос озвучки\n\n" +
+            $"Текущий: {current?.DisplayName} ({current?.Id})";
+
+        var rows = new List<InlineKeyboardButton[]>();
+        foreach (var voice in TtsVoices.All)
+        {
+            var title = voice.Id == current?.Id
+                ? $"✅ {voice.DisplayName} — {voice.Description}"
+                : $"{voice.DisplayName} — {voice.Description}";
+            rows.Add(new[]
+            {
+                InlineKeyboardButton.WithCallbackData(
+                    Truncate(title, ButtonTextLimit),
+                    $"talk:voice:{voice.Id}")
+            });
+        }
+
+        rows.Add(new[]
+        {
+            InlineKeyboardButton.WithCallbackData("« Назад", "talk:back"),
+            InlineKeyboardButton.WithCallbackData("❌ Отмена", "talk:cancel")
+        });
+
+        await EditAsync(
+            draft.ChatId,
+            draft.MenuMessageId,
+            text,
+            new InlineKeyboardMarkup(rows),
+            cancellationToken);
     }
 
     private async Task RenderTargetStepAsync(
@@ -464,11 +526,13 @@ public sealed class TelegramTalkDialogHandler(
         var target = string.IsNullOrWhiteSpace(draft.TargetQuery)
             ? "себе (этот чат)"
             : draft.TargetName ?? draft.TargetQuery;
+        var voice = TtsVoices.Find(draft.VoiceId) ?? TtsVoices.Find(TtsVoices.DefaultId);
 
         var text =
             "🎙 Озвучить текст\n\n" +
             $"Текст: {(draft.Text is null ? "не задан" : Shorten(draft.Text, 120))}\n" +
             $"Кому: {target}\n" +
+            $"Голос: {voice?.DisplayName} ({voice?.Id})\n" +
             $"Личное сообщение: {(draft.Personal ? "да" : "нет")}\n" +
             $"Только текущий сервис: {(draft.CurrentOnly ? "да" : "нет")}\n\n" +
             (draft.Text is null
@@ -497,6 +561,12 @@ public sealed class TelegramTalkDialogHandler(
                 InlineKeyboardButton.WithCallbackData(
                     $"🌐 Только здесь: {(draft.CurrentOnly ? "да" : "нет")}",
                     "talk:toggle:current")
+            },
+            new[]
+            {
+                InlineKeyboardButton.WithCallbackData(
+                    $"🎤 Голос: {voice?.DisplayName ?? draft.VoiceId}",
+                    "talk:field:voice")
             },
             new[]
             {

@@ -1,4 +1,4 @@
-using CurlyBot.TelegramBot.Services;
+﻿using CurlyBot.TelegramBot.Services;
 
 namespace CurlyBot.Tests.Telegram;
 
@@ -33,7 +33,7 @@ public sealed class TelegramCommandParsingTests
     [Fact]
     public void ParseFlags_DefaultsToCrossPlatformDelivery()
     {
-        var (tokens, personal, currentOnly) = TelegramCommandHandler.ParseFlags("привет мир");
+        var (tokens, personal, currentOnly, voice) = TelegramCommandHandler.ParseFlags("привет мир");
 
         Assert.Equal(new[] { "привет", "мир" }, tokens);
         Assert.False(personal);
@@ -52,7 +52,7 @@ public sealed class TelegramCommandParsingTests
     [InlineData("--pm привет --cross=false", true, true)]
     public void ParseFlags_HandlesNamedFlags(string args, bool expectedPersonal, bool expectedCurrentOnly)
     {
-        var (tokens, personal, currentOnly) = TelegramCommandHandler.ParseFlags(args);
+        var (tokens, personal, currentOnly, voice) = TelegramCommandHandler.ParseFlags(args);
 
         Assert.Equal(new[] { "привет" }, tokens);
         Assert.Equal(expectedPersonal, personal);
@@ -69,7 +69,7 @@ public sealed class TelegramCommandParsingTests
         bool expectedPersonal,
         bool expectedCurrentOnly)
     {
-        var (tokens, personal, currentOnly) = TelegramCommandHandler.ParseFlags(args);
+        var (tokens, personal, currentOnly, voice) = TelegramCommandHandler.ParseFlags(args);
 
         Assert.Equal(expectedTokens, tokens);
         Assert.Equal(expectedPersonal, personal);
@@ -81,10 +81,24 @@ public sealed class TelegramCommandParsingTests
     [InlineData("@ivan false")]
     public void ParseFlags_DoesNotTreatReferenceAsFlagTextItself(string args)
     {
-        var (tokens, personal, currentOnly) = TelegramCommandHandler.ParseFlags(args);
+        var (tokens, personal, currentOnly, voice) = TelegramCommandHandler.ParseFlags(args);
 
         Assert.Equal(args.Split(' '), tokens);
         Assert.False(personal);
         Assert.True(currentOnly);
+        Assert.Null(voice);
+    }
+
+    [Theory]
+    [InlineData("привет --voice irina", new[] { "привет" }, "irina")]
+    [InlineData("привет мир --voice=dmitri", new[] { "привет", "мир" }, "dmitri")]
+    [InlineData("--голос ruslan привет", new[] { "привет" }, "ruslan")]
+    [InlineData("привет --voice", new[] { "привет" }, "")]
+    public void ParseFlags_ExtractsVoice(string args, string[] expectedTokens, string expectedVoice)
+    {
+        var (tokens, _, _, voice) = TelegramCommandHandler.ParseFlags(args);
+
+        Assert.Equal(expectedTokens, tokens);
+        Assert.Equal(expectedVoice, voice);
     }
 }

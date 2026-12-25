@@ -1,6 +1,7 @@
 using CurlyBot.Clients;
 using CurlyBot.Contracts;
 using CurlyBot.Contracts.Identity;
+using CurlyBot.Contracts.Tts;
 using CurlyBot.TelegramBot.Options;
 using Microsoft.Extensions.Options;
 using Telegram.Bot;
@@ -98,6 +99,7 @@ public sealed class TelegramCommandHandler(
             "Команды:\n" +
             "/talk <текст> — озвучить себе (в группе — в этот чат)\n" +
             "/talk <@username|ссылка|ID> <текст> [true|false] [true|false] — озвучить другому пользователю\n" +
+            "/talk <текст> --voice irina — озвучить выбранным голосом (" + TtsVoices.DescribeAll() + ")\n" +
             "/linkme <@username|ссылка|ID> — связать ваш Telegram с аккаунтом в другом сервисе\n" +
             "/unlinkme — разорвать связку\n" +
             "/linkstatus — показать текущие связки\n" +
@@ -122,15 +124,31 @@ public sealed class TelegramCommandHandler(
     /// <returns>Задача озвучки и доставки.</returns>
     public async Task ExecuteTalkAsync(Message message, string args, CancellationToken cancellationToken)
     {
-        var (tokens, personal, currentOnly) = ParseFlags(args);
+        var (tokens, personal, currentOnly, voiceArg) = ParseFlags(args);
 
         if (tokens.Count == 0)
         {
             await ReplyAsync(
                 message,
-                "Использование: /talk <текст> или /talk <@username|ссылка|ID> <текст> [личное] [только-текущий-сервис]",
+                "Использование: /talk <текст> или /talk <@username|ссылка|ID> <текст> [личное] [только-текущий-сервис] [--voice голос]",
                 cancellationToken);
             return;
+        }
+
+        var voiceId = TtsVoices.DefaultId;
+        if (voiceArg is not null)
+        {
+            var selectedVoice = TtsVoices.Find(voiceArg);
+            if (selectedVoice is null)
+            {
+                await ReplyAsync(
+                    message,
+                    $"Неизвестный голос «{voiceArg}». Доступны: {TtsVoices.DescribeAll()}.",
+                    cancellationToken);
+                return;
+            }
+
+            voiceId = selectedVoice.Id;
         }
 
         AccountDto? target = null;
@@ -166,7 +184,8 @@ public sealed class TelegramCommandHandler(
             string.Join(" ", tokens).Trim(),
             personal,
             currentOnly,
-            cancellationToken);
+            cancellationToken,
+            voiceId);
     }
 
     /// <summary>
@@ -179,6 +198,7 @@ public sealed class TelegramCommandHandler(
     /// <param name="personal">Признак личного сообщения.</param>
     /// <param name="currentOnly">Признак отправки только в текущий сервис.</param>
     /// <param name="cancellationToken">Токен отмены.</param>
+    /// <param name="voice">Идентификатор голоса TTS (null — голос по умолчанию).</param>
     /// <returns>Задача озвучки и доставки.</returns>
     public async Task ExecuteTalkAsync(
         Message message,
@@ -186,7 +206,8 @@ public sealed class TelegramCommandHandler(
         string text,
         bool personal,
         bool currentOnly,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        string? voice = null)
     {
         AccountDto? target = null;
         if (!string.IsNullOrWhiteSpace(targetReference))
@@ -201,7 +222,7 @@ public sealed class TelegramCommandHandler(
             target = resolved.Account;
         }
 
-        await DeliverTalkAsync(message, target, text.Trim(), personal, currentOnly, cancellationToken);
+        await DeliverTalkAsync(message, target, text.Trim(), personal, currentOnly, cancellationToken, voice);
     }
 
     private async Task DeliverTalkAsync(
@@ -210,7 +231,8 @@ public sealed class TelegramCommandHandler(
         string text,
         bool personal,
         bool currentOnly,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        string? voice = null)
     {
         var callerUser = message.From!;
         var caller = await sender.EnsureAccountAsync(callerUser, cancellationToken);
@@ -251,8 +273,10 @@ public sealed class TelegramCommandHandler(
         var isSelf = effectiveTarget.Platform == Platforms.Telegram &&
                      effectiveTarget.ExternalId == caller.ExternalId;
 
+        var selectedVoice = TtsVoices.Find(voice) ?? TtsVoices.Find(TtsVoices.DefaultId);
+
         logger.LogInformation(
-            "[TELEGRAM/TALK] Caller={Caller}({CallerId}), Target={TargetPlatform}/{TargetId} ({TargetName}), PM={PM}, CurrentOnly={CurrentOnly}, Text=\"{Text}\"",
+            "[TELEGRAM/TALK] Caller={Caller}({CallerId}), Target={TargetPlatform}/{TargetId} ({TargetName}), PM={PM}, CurrentOnly={CurrentOnly}, Voice={Voice}, Text=\"{Text}\"",
             caller.DisplayName,
             caller.ExternalId,
             effectiveTarget.Platform,
@@ -260,6 +284,7 @@ public sealed class TelegramCommandHandler(
             effectiveTarget.DisplayName,
             personal,
             currentOnly,
+            selectedVoice?.Id ?? "<default>",
             text);
 
         var messages = new List<string>();
@@ -267,7 +292,7 @@ public sealed class TelegramCommandHandler(
 
         try
         {
-            speechResult = await speech.SynthesizeAsync(text, voice: null, cancellationToken);
+            speechResult = await speech.SynthesizeAsync(text, selectedVoice?.Id, cancellationToken);
         }
         catch (Exception ex)
         {
@@ -692,11 +717,12 @@ public sealed class TelegramCommandHandler(
            (ReferencePrefixes.Any(prefix => token.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) ||
             token.All(char.IsDigit));
 
-    internal static (List<string> Tokens, bool Personal, bool CurrentOnly) ParseFlags(string args)
+    internal static (List<string> Tokens, bool Personal, bool CurrentOnly, string? Voice) ParseFlags(string args)
     {
         var tokens = SplitArgs(args);
         var personal = false;
         var currentOnly = true;
+        string? voice = null;
 
         for (var i = tokens.Count - 1; i >= 0; i--)
         {
@@ -723,6 +749,17 @@ public sealed class TelegramCommandHandler(
                         currentOnly = value is null || !bool.TryParse(value, out var only) || only;
                         tokens.RemoveAt(i);
                         continue;
+                    case "voice":
+                    case "голос":
+                        if (value is null && i + 1 < tokens.Count)
+                        {
+                            value = tokens[i + 1];
+                            tokens.RemoveAt(i + 1);
+                        }
+
+                        voice = value ?? string.Empty;
+                        tokens.RemoveAt(i);
+                        continue;
                 }
             }
         }
@@ -745,7 +782,7 @@ public sealed class TelegramCommandHandler(
             tokens.RemoveAt(tokens.Count - 1);
         }
 
-        return (tokens, personal, currentOnly);
+        return (tokens, personal, currentOnly, voice);
     }
 
     private static bool IsValidFlagSplit(List<string> tokens, int flagsToRemove)

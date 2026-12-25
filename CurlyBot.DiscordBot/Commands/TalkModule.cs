@@ -1,6 +1,7 @@
 using CurlyBot.Clients;
 using CurlyBot.Contracts;
 using CurlyBot.Contracts.Identity;
+using CurlyBot.Contracts.Tts;
 using CurlyBot.DiscordBot.Interfaces;
 using CurlyBot.DiscordBot.Services;
 using Discord;
@@ -64,6 +65,7 @@ namespace CurlyBot.DiscordBot.Commands
         /// <param name="user">Получатель: Discord-пользователь, @username из базы или Telegram-аккаунт.</param>
         /// <param name="isPersonalMessage">Отправить сразу в личные сообщения вместо голосового канала.</param>
         /// <param name="isInCurrentServiceOnly">Ограничить доставку только текущим сервисом.</param>
+        /// <param name="voice">Голос TTS из справочника <see cref="TtsVoices"/>.</param>
         /// <returns>Задача выполнения команды.</returns>
         [SlashCommand("talk", "Озвучить текст голосом бота")]
         public async Task TalkAsync(
@@ -72,7 +74,13 @@ namespace CurlyBot.DiscordBot.Commands
             [Autocomplete(typeof(TalkAutocompleteHandler))]
             string? user = null,
             [Summary("is-personal-message", "Отправить сразу в личку (true) или пытаться в голосовой (false)")] bool isPersonalMessage = false,
-            [Summary("is-in-current-service-only", "true — только Discord; false — дополнительно связанному аккаунту в Telegram")] bool isInCurrentServiceOnly = true)
+            [Summary("is-in-current-service-only", "true — только Discord; false — дополнительно связанному аккаунту в Telegram")] bool isInCurrentServiceOnly = true,
+            [Summary("voice", "Голос озвучки")]
+            [Choice("Денис", "denis")]
+            [Choice("Дмитрий", "dmitri")]
+            [Choice("Ирина", "irina")]
+            [Choice("Руслан", "ruslan")]
+            string? voice = null)
         {
             if (string.IsNullOrWhiteSpace(text))
             {
@@ -118,15 +126,24 @@ namespace CurlyBot.DiscordBot.Commands
                 return;
             }
 
+            var selectedVoice = TtsVoices.Find(voice) ?? (string.IsNullOrWhiteSpace(voice) ? TtsVoices.Find(TtsVoices.DefaultId) : null);
+            if (selectedVoice is null)
+            {
+                await RespondAsync(
+                    $"Неизвестный голос «{voice}». Доступны: {TtsVoices.DescribeAll()}.",
+                    ephemeral: true);
+                return;
+            }
+
             var formatted = _templates.FormatTalk(text);
             var isSelf = target.Platform == Platforms.Discord &&
                          target.ExternalId == caller.Id.ToString();
 
             _logger.LogInformation(
-                "[TALK] Caller={Caller}({CallerId}), Target={TargetPlatform}/{TargetId} ({TargetName}), PM={PM}, CurrentOnly={CurrentOnly}, Text=\"{Text}\"",
+                "[TALK] Caller={Caller}({CallerId}), Target={TargetPlatform}/{TargetId} ({TargetName}), PM={PM}, CurrentOnly={CurrentOnly}, Voice={Voice}, Text=\"{Text}\"",
                 caller.DisplayName, caller.Id,
                 target.Platform, target.ExternalId, target.DisplayName,
-                isPersonalMessage, isInCurrentServiceOnly, text);
+                isPersonalMessage, isInCurrentServiceOnly, selectedVoice.Id, text);
 
             if (target.Platform == Platforms.Telegram)
             {
@@ -137,7 +154,8 @@ namespace CurlyBot.DiscordBot.Commands
                     formatted,
                     isPersonalMessage,
                     isInCurrentServiceOnly,
-                    isSelf);
+                    isSelf,
+                    selectedVoice.Id);
                 return;
             }
 
@@ -148,7 +166,8 @@ namespace CurlyBot.DiscordBot.Commands
                 formatted,
                 isPersonalMessage,
                 isInCurrentServiceOnly,
-                isSelf);
+                isSelf,
+                selectedVoice.Id);
         }
 
         private async Task HandleDiscordTargetAsync(
@@ -158,7 +177,8 @@ namespace CurlyBot.DiscordBot.Commands
             string formatted,
             bool isPersonalMessage,
             bool isInCurrentServiceOnly,
-            bool isSelf)
+            bool isSelf,
+            string voiceId)
         {
             if (!ulong.TryParse(target.ExternalId, out var targetId))
             {
@@ -186,7 +206,8 @@ namespace CurlyBot.DiscordBot.Commands
                 caller,
                 formatted,
                 isPersonalMessage,
-                recipientUser);
+                recipientUser,
+                voiceId);
 
             var messages = new List<string>();
 
@@ -215,7 +236,7 @@ namespace CurlyBot.DiscordBot.Commands
                     var notification = isSelf
                         ? "Вы отправили сообщение самому себе:"
                         : $"Игрок {caller.DisplayName} сказал вам:";
-                    var delivered = await TryDeliverToAccountAsync(telegram, formatted, notification, caller);
+                    var delivered = await TryDeliverToAccountAsync(telegram, formatted, notification, caller, voiceId);
                     messages.Add(delivered
                         ? $"Копия отправлена связанному аккаунту **{telegram.DisplayName}** в Telegram."
                         : "Не удалось отправить копию в Telegram (см. логи).");
@@ -232,13 +253,14 @@ namespace CurlyBot.DiscordBot.Commands
             string formatted,
             bool isPersonalMessage,
             bool isInCurrentServiceOnly,
-            bool isSelf)
+            bool isSelf,
+            string voiceId)
         {
             var notification = isSelf
                 ? "Вы отправили сообщение самому себе:"
                 : $"Игрок {caller.DisplayName} сказал вам:";
 
-            var delivered = await TryDeliverToAccountAsync(target, formatted, notification, caller);
+            var delivered = await TryDeliverToAccountAsync(target, formatted, notification, caller, voiceId);
             if (!delivered)
             {
                 await RespondAsync(
@@ -257,7 +279,7 @@ namespace CurlyBot.DiscordBot.Commands
                 var discord = profile.LinkedAccounts.FirstOrDefault(x => x.Platform == Platforms.Discord);
                 if (discord != null)
                 {
-                    var copyDelivered = await TryDeliverToAccountAsync(discord, formatted, notification, caller);
+                    var copyDelivered = await TryDeliverToAccountAsync(discord, formatted, notification, caller, voiceId);
                     messages.Add(copyDelivered
                         ? $"Копия отправлена связанному Discord-аккаунту **{discord.DisplayName}**."
                         : "Не удалось отправить копию в Discord (см. логи).");
@@ -271,11 +293,12 @@ namespace CurlyBot.DiscordBot.Commands
             AccountDto target,
             string formatted,
             string notification,
-            SocketGuildUser caller)
+            SocketGuildUser caller,
+            string voiceId)
         {
             try
             {
-                var speech = await _speech.SynthesizeAsync(formatted);
+                var speech = await _speech.SynthesizeAsync(formatted, voiceId);
                 await _delivery.DeliverAsync(
                     target.Platform,
                     target.ExternalId,

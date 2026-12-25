@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using CurlyBot.Contracts.Tts;
 using Telegram.Bot.Types;
 
 namespace CurlyBot.TelegramBot.Services;
@@ -48,6 +49,9 @@ public sealed class TalkDraft
 
     /// <summary>Признак отправки только в текущий сервис.</summary>
     public bool CurrentOnly { get; set; } = true;
+
+    /// <summary>Идентификатор выбранного голоса TTS.</summary>
+    public string VoiceId { get; set; } = TtsVoices.DefaultId;
 
     /// <summary>Подсказка или ошибка, показываемая на текущем шаге.</summary>
     public string? Hint { get; set; }
