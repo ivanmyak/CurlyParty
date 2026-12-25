@@ -289,7 +289,7 @@ TTS-движок — собственный контейнер `tts-engine` (`py
 | `Contracts` и разбор команд Telegram | `AccountQuery`, `AccountPeople`, `SplitCommand`, `ParseFlags`, `LooksLikeReference`, `LateMessage` |
 | `CurlyBot.TelegramBot` | `TelegramSender` (доставка, блокировки, голос), `TelegramTalkDialogHandler` (мастер `/talk`, кнопки, голос, получатели), `TalkDialogState` |
 | `CurlyBot.Messaging` | публикация JSON в RabbitMQ, обработка события consumer'ом, отправка ошибки в DLQ |
-| `CurlyBot.IdentityService` | `IdentityStore` на PostgreSQL, `LinkService`: поиск, связка, подтверждение, отказ, cooldown, административная связка и разрыв |
+| `CurlyBot.IdentityService` | `IdentityStore` на PostgreSQL, `LinkService`: поиск, связка, подтверждение, отказ, cooldown, административная связка и разрыв; HTTP API через `WebApplicationFactory`: аккаунты, поиск, связки, admin/unlink |
 
 Интеграционные тесты поднимают временные контейнеры `postgres:17-alpine` и
 `rabbitmq:4-management` через Testcontainers и удаляют их после прогона. Нужен

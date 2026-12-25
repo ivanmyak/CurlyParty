@@ -14,18 +14,23 @@ public sealed class PostgresFixture : IAsyncLifetime
 
     public NpgsqlDataSource DataSource { get; private set; } = null!;
 
+    public string ConnectionString { get; private set; } = string.Empty;
+
     public IdentityStore Store { get; private set; } = null!;
 
     public async Task InitializeAsync()
     {
         await _container.StartAsync();
-        DataSource = NpgsqlDataSource.Create(_container.GetConnectionString());
+        ConnectionString = _container.GetConnectionString();
+        Environment.SetEnvironmentVariable("ConnectionStrings__Postgres", ConnectionString);
+        DataSource = NpgsqlDataSource.Create(ConnectionString);
         Store = new IdentityStore(DataSource, NullLogger<IdentityStore>.Instance);
         await Store.InitializeAsync(CancellationToken.None);
     }
 
     public async Task DisposeAsync()
     {
+        Environment.SetEnvironmentVariable("ConnectionStrings__Postgres", null);
         await DataSource.DisposeAsync();
         await _container.DisposeAsync();
     }
@@ -41,3 +46,4 @@ public sealed class PostgresFixture : IAsyncLifetime
 public sealed class IdentityCollection : ICollectionFixture<PostgresFixture>
 {
 }
+

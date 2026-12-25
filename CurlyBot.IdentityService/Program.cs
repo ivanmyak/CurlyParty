@@ -1,4 +1,4 @@
-using CurlyBot.Contracts.Identity;
+﻿using CurlyBot.Contracts.Identity;
 using CurlyBot.IdentityService.Data;
 using CurlyBot.IdentityService.Options;
 using CurlyBot.IdentityService.Services;
@@ -161,3 +161,9 @@ static async Task InitializeDatabaseAsync(IServiceProvider services, ILogger log
 
     await store.InitializeAsync(CancellationToken.None);
 }
+
+/// <summary>����� ����� IdentityService, ��������� ��������� �����.</summary>
+public partial class Program;
+
+/// <summary>Маркер сборки IdentityService для интеграционных тестов HTTP API.</summary>
+public sealed class IdentityApiMarker;
