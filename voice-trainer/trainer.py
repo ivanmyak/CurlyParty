@@ -84,6 +84,7 @@ def write_status(
         "modelFile": model_file,
         "error": error,
         "logTail": log_tail,
+        "requestedBy": job.get("requestedBy"),
         "updatedAt": iso_now(),
     }
     atomic_write_json(STATUS_DIR / f"{job['id']}.json", payload)
@@ -327,9 +328,22 @@ def run_training(job: dict, work: Path, dataset_dir: Path, metadata_path: Path) 
         "--trainer.max_epochs", str(epochs),
         "--trainer.default_root_dir", str(work / "lightning"),
     ]
-    if WARMSTART_CKPT and Path(WARMSTART_CKPT).is_file():
-        command += ["--model.warmstart_ckpt", WARMSTART_CKPT]
-        LOG.info("Тёплый старт из %s", WARMSTART_CKPT)
+    if WARMSTART_CKPT:
+        warmstart = Path(WARMSTART_CKPT)
+        if warmstart.suffix.lower() != ".ckpt":
+            raise RuntimeError(
+                f"TRAIN_WARMSTART_CKPT={WARMSTART_CKPT}: для тёплого старта нужен "
+                "checkpoint обучения .ckpt; ONNX-модель подходит только для синтеза."
+            )
+        if not warmstart.is_file():
+            raise RuntimeError(f"Файл TRAIN_WARMSTART_CKPT не найден: {WARMSTART_CKPT}")
+        command += ["--model.warmstart_ckpt", str(warmstart)]
+        LOG.info("Тёплый старт из %s", warmstart)
+    else:
+        LOG.warning(
+            "TRAIN_WARMSTART_CKPT не задан: обучение идёт с нуля, качество и скорость "
+            "будут значительно хуже, чем при fine-tune из checkpoint .ckpt."
+        )
 
     write_status(job, "training", f"Обучаю голос «{voice_id}»: эпох {epochs}", progress=0.5)
     LOG.info("Запуск обучения: %s", " ".join(command))

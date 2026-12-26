@@ -2,6 +2,7 @@ using System.Reflection;
 using CurlyBot.Clients;
 using CurlyBot.Contracts;
 using CurlyBot.Contracts.Messaging;
+using CurlyBot.Contracts.Tts;
 using CurlyBot.Messaging;
 using CurlyBot.TelegramBot.Options;
 using CurlyBot.TelegramBot.Services;
@@ -57,6 +58,7 @@ var builder = Host.CreateDefaultBuilder(args)
             RabbitTopology.DeliveryQueue(Platforms.Telegram),
             RabbitTopology.DeliveryRoutingKey(Platforms.Telegram));
 
+        services.AddSingleton(new TtsVoiceCatalog(context.Configuration["Tts:ModelsPath"]));
         services.AddSingleton<TalkDialogState>();
         services.AddScoped<TelegramSender>();
         services.AddScoped<TelegramCommandHandler>();

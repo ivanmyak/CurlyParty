@@ -23,6 +23,7 @@ public sealed class SpeechSynthesisService(
     ILogger<SpeechSynthesisService> logger)
 {
     private readonly SpeechOptions _options = options.Value;
+    private readonly TtsVoiceCatalog _catalog = new(options.Value.ModelsPath);
     private readonly SemaphoreSlim _gate = new(1, 1);
 
     /// <summary>Синтезирует речь, используя кэш по хэшу текста и голоса.</summary>
@@ -44,8 +45,10 @@ public sealed class SpeechSynthesisService(
         Directory.CreateDirectory(outputPath);
 
         var hash = GetHash(model, text);
-        var wavPath = Path.Combine(outputPath, $"{hash}.wav");
-        var oggPath = Path.Combine(outputPath, $"{hash}.ogg");
+        var voiceId = _catalog.VoiceIdFromModel(model);
+        var cacheName = $"{hash}_{voiceId}";
+        var wavPath = Path.Combine(outputPath, $"{cacheName}.wav");
+        var oggPath = Path.Combine(outputPath, $"{cacheName}.ogg");
 
         if (File.Exists(wavPath) && File.Exists(oggPath))
             return await BuildResultAsync(wavPath, oggPath, cancellationToken);
@@ -72,7 +75,7 @@ public sealed class SpeechSynthesisService(
         if (string.IsNullOrWhiteSpace(voice))
             return _options.VoiceModel;
 
-        var known = TtsVoices.Find(voice);
+        var known = _catalog.Find(voice);
         if (known is not null)
             return known.ModelFile;
 
@@ -82,7 +85,7 @@ public sealed class SpeechSynthesisService(
             return candidate;
 
         throw new ArgumentException(
-            $"Неизвестный голос «{voice}». Доступны: {TtsVoices.DescribeAll()}.",
+            $"Неизвестный голос «{voice}». Доступны: {_catalog.DescribeAll()}.",
             nameof(voice));
     }
 

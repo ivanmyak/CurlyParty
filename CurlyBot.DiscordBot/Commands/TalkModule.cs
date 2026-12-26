@@ -20,6 +20,7 @@ namespace CurlyBot.DiscordBot.Commands
         private readonly IdentityServiceClient _identity;
         private readonly SpeechSynthesisClient _speech;
         private readonly CrossPlatformDeliveryClient _delivery;
+        private readonly TtsVoiceCatalog _voices;
         private readonly ILogger<LoggingService> _logger;
         private readonly int _maxTextLength;
 
@@ -30,6 +31,7 @@ namespace CurlyBot.DiscordBot.Commands
         /// <param name="identity">Клиент IdentityService.</param>
         /// <param name="speech">Клиент синтеза речи.</param>
         /// <param name="delivery">Клиент кросс-платформенной доставки.</param>
+        /// <param name="voices">Каталог установленных голосов TTS.</param>
         /// <param name="logger">Журнал бота.</param>
         public TalkModule(
             IConfiguration config,
@@ -38,6 +40,7 @@ namespace CurlyBot.DiscordBot.Commands
             IdentityServiceClient identity,
             SpeechSynthesisClient speech,
             CrossPlatformDeliveryClient delivery,
+            TtsVoiceCatalog voices,
             ILogger<LoggingService> logger)
         {
             _voiceQueue = voiceQueue;
@@ -45,6 +48,7 @@ namespace CurlyBot.DiscordBot.Commands
             _identity = identity;
             _speech = speech;
             _delivery = delivery;
+            _voices = voices;
             _logger = logger;
 
             var maxTextLengthStr = config["VoiceSettings:MaxTextLength"];
@@ -75,7 +79,8 @@ namespace CurlyBot.DiscordBot.Commands
             string? user = null,
             [Summary("is-personal-message", "Отправить сразу в личку (true) или пытаться в голосовой (false)")] bool isPersonalMessage = false,
             [Summary("is-in-current-service-only", "true — только Discord; false — дополнительно связанному аккаунту в Telegram")] bool isInCurrentServiceOnly = true,
-            [Summary("voice", "Голос: denis, dmitri, irina, ruslan или файл модели ru_RU-имя-medium.onnx")]
+            [Summary("voice", "Голос из списка установленных моделей или файл ru_RU-имя-medium.onnx")]
+            [Autocomplete(typeof(TalkVoiceAutocompleteHandler))]
             string? voice = null)
         {
             if (string.IsNullOrWhiteSpace(text))
@@ -122,12 +127,12 @@ namespace CurlyBot.DiscordBot.Commands
                 return;
             }
 
-            var selectedVoice = TtsVoices.NormalizeSelection(voice) ??
+            var selectedVoice = _voices.NormalizeSelection(voice) ??
                                 (string.IsNullOrWhiteSpace(voice) ? TtsVoices.DefaultId : null);
             if (selectedVoice is null)
             {
                 await RespondAsync(
-                    $"Неизвестный голос «{voice}». Доступны: {TtsVoices.DescribeAll()}.",
+                    $"Неизвестный голос «{voice}». Доступны: {_voices.DescribeAll()}.",
                     ephemeral: true);
                 return;
             }

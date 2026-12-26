@@ -74,6 +74,7 @@ services:
       Speech__EngineUrl: http://tts:5000
       Speech__OutputPath: /data/tts
       Speech__VoiceModel: ru_RU-denis-medium.onnx
+      Speech__ModelsPath: /app/models
       RabbitMq__Host: rabbitmq
       RabbitMq__Port: "5672"
       RabbitMq__UserName: curlyparty
@@ -82,6 +83,7 @@ services:
       - "8082:8080"
     volumes:
       - tts-data:/data/tts
+      - ./models/tts-models:/app/models:ro
     depends_on:
       rabbitmq:
         condition: service_healthy
@@ -103,9 +105,11 @@ services:
       RabbitMq__Port: "5672"
       RabbitMq__UserName: curlyparty
       RabbitMq__Password: curlyparty_dev
+      Tts__ModelsPath: /app/models
     volumes:
       - tts-data:/data/tts
       - ./CurlyBot.DiscordBot/Data:/app/Data
+      - ./models/tts-models:/app/models:ro
     depends_on:
       rabbitmq:
         condition: service_healthy
@@ -129,8 +133,10 @@ services:
       RabbitMq__Port: "5672"
       RabbitMq__UserName: curlyparty
       RabbitMq__Password: curlyparty_dev
+      Tts__ModelsPath: /app/models
     volumes:
       - tts-data:/data/tts
+      - ./models/tts-models:/app/models:ro
     depends_on:
       rabbitmq:
         condition: service_healthy
@@ -175,9 +181,11 @@ services:
       ASR_LANGUAGE: ru
       ASR_DEVICE: cpu
       ASR_COMPUTE_TYPE: int8
+      TRAIN_WARMSTART_CKPT: ${TRAIN_WARMSTART_CKPT:-}
     volumes:
       - ./CurlyBot.DiscordBot/Data:/app/Data
       - ./models/tts-models:/app/models
+      - ./models/tts-checkpoints:/app/checkpoints:ro
 
 volumes:
   rabbitmq-data:

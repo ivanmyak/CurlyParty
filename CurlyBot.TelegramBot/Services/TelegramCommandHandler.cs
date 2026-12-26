@@ -21,6 +21,7 @@ public sealed class TelegramCommandHandler(
     CrossPlatformDeliveryClient delivery,
     TelegramSender sender,
     IOptions<TelegramOptions> options,
+    TtsVoiceCatalog voices,
     ILogger<TelegramCommandHandler> logger)
 {
     private readonly TelegramOptions _options = options.Value;
@@ -94,7 +95,7 @@ public sealed class TelegramCommandHandler(
             "Команды:\n" +
             "/talk <текст> — озвучить себе (в группе — в этот чат)\n" +
             "/talk <@username|ссылка|ID> <текст> [true|false] [true|false] — озвучить другому пользователю\n" +
-            "/talk <текст> --voice irina — озвучить выбранным голосом (" + TtsVoices.DescribeAll() + ")\n" +
+            "/talk <текст> --voice irina — озвучить выбранным голосом (" + voices.DescribeAll() + ")\n" +
             "/linkme <@username|ссылка|ID> — связать ваш Telegram с аккаунтом в другом сервисе\n" +
             "/unlinkme — разорвать связку\n" +
             "/linkstatus — показать текущие связки\n" +
@@ -133,12 +134,12 @@ public sealed class TelegramCommandHandler(
         var voiceId = TtsVoices.DefaultId;
         if (voiceArg is not null)
         {
-            var normalizedVoice = TtsVoices.NormalizeSelection(voiceArg);
+            var normalizedVoice = voices.NormalizeSelection(voiceArg);
             if (normalizedVoice is null)
             {
                 await ReplyAsync(
                     message,
-                    $"Неизвестный голос «{voiceArg}». Доступны: {TtsVoices.DescribeAll()}.",
+                    $"Неизвестный голос «{voiceArg}». Доступны: {voices.DescribeAll()}.",
                     cancellationToken);
                 return;
             }
@@ -268,7 +269,7 @@ public sealed class TelegramCommandHandler(
         var isSelf = effectiveTarget.Platform == Platforms.Telegram &&
                      effectiveTarget.ExternalId == caller.ExternalId;
 
-        var voiceSpec = TtsVoices.NormalizeSelection(voice) ?? TtsVoices.DefaultId;
+        var voiceSpec = voices.NormalizeSelection(voice) ?? TtsVoices.DefaultId;
 
         logger.LogInformation(
             "[TELEGRAM/TALK] Caller={Caller}({CallerId}), Target={TargetPlatform}/{TargetId} ({TargetName}), PM={PM}, CurrentOnly={CurrentOnly}, Voice={Voice}, Text=\"{Text}\"",

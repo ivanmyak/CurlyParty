@@ -20,12 +20,14 @@ public sealed class SpeechSynthesisServiceTests : IDisposable
 
     private SpeechSynthesisService CreateService(
         FakeHttpMessageHandler handler,
-        string? voiceModel = null)
+        string? voiceModel = null,
+        string? modelsPath = null)
     {
         var options = Options.Create(new SpeechOptions
         {
             OutputPath = _outputPath,
             VoiceModel = voiceModel ?? "ru_RU-denis-medium.onnx",
+            ModelsPath = modelsPath ?? Path.Combine(_outputPath, "missing-models"),
             FfmpegPath = "curlyparty-missing-ffmpeg",
             TimeoutSeconds = 5
         });
@@ -54,6 +56,7 @@ public sealed class SpeechSynthesisServiceTests : IDisposable
         var first = await service.SynthesizeAsync("Привет", "irina", CancellationToken.None);
 
         Assert.True(File.Exists(first.WavPath));
+        Assert.EndsWith("_irina.wav", first.WavPath);
         Assert.Equal(wavBytes, await File.ReadAllBytesAsync(first.WavPath));
         Assert.Equal(wavBytes.Length, first.SizeBytes);
         Assert.Null(first.OggPath);
@@ -69,8 +72,37 @@ public sealed class SpeechSynthesisServiceTests : IDisposable
         var defaultVoice = await service.SynthesizeAsync("Привет", null, CancellationToken.None);
 
         Assert.NotEqual(first.WavPath, defaultVoice.WavPath);
+        Assert.EndsWith("_denis.wav", defaultVoice.WavPath);
         Assert.Equal(2, queries.Count);
         Assert.Contains("voice=ru_RU-denis-medium.onnx", queries[1]);
+    }
+
+    [Fact]
+    public async Task SynthesizeAsync_TrainedVoiceId_ResolvesModelAndUsesEnumNameInCacheFile()
+    {
+        var modelsPath = Path.Combine(_outputPath, "models");
+        Directory.CreateDirectory(modelsPath);
+        await File.WriteAllBytesAsync(
+            Path.Combine(modelsPath, "ru_RU-curlyfox-medium.onnx"),
+            [1, 2, 3]);
+        await File.WriteAllTextAsync(
+            Path.Combine(modelsPath, "ru_RU-curlyfox-medium.onnx.json"),
+            "{}");
+        var queries = new List<string>();
+        var handler = new FakeHttpMessageHandler((request, _) =>
+        {
+            queries.Add(request.RequestUri!.Query);
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new ByteArrayContent([4, 5, 6])
+            };
+        });
+        var service = CreateService(handler, modelsPath: modelsPath);
+
+        var result = await service.SynthesizeAsync("Привет", "curlyfox", CancellationToken.None);
+
+        Assert.EndsWith("_curlyfox.wav", result.WavPath);
+        Assert.Contains("voice=ru_RU-curlyfox-medium.onnx", Assert.Single(queries));
     }
 
     [Fact]

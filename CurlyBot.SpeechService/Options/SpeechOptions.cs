@@ -12,6 +12,9 @@ public sealed class SpeechOptions
     /// <summary>Имя используемой голосовой модели.</summary>
     public string VoiceModel { get; set; } = "ru_RU-denis-medium.onnx";
 
+    /// <summary>Каталог установленных ONNX-моделей Piper.</summary>
+    public string ModelsPath { get; set; } = "models/tts-models";
+
     /// <summary>Путь к исполняемому файлу ffmpeg.</summary>
     public string FfmpegPath { get; set; } = "ffmpeg";
 

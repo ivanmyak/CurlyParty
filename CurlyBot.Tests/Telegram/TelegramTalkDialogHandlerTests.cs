@@ -43,6 +43,7 @@ public sealed class TelegramTalkDialogHandlerTests
                 NullLogger<SpeechSynthesisClient>.Instance);
             var delivery = new CrossPlatformDeliveryClient(new NoopPublisher());
             var options = Options.Create(new TelegramOptions { MaxTextLength = 20 });
+            var voices = new CurlyBot.Contracts.Tts.TtsVoiceCatalog();
             var commands = new TelegramCommandHandler(
                 Bot,
                 identity,
@@ -50,6 +51,7 @@ public sealed class TelegramTalkDialogHandlerTests
                 delivery,
                 sender,
                 options,
+                voices,
                 NullLogger<TelegramCommandHandler>.Instance);
 
             Handler = new TelegramTalkDialogHandler(
@@ -59,6 +61,7 @@ public sealed class TelegramTalkDialogHandlerTests
                 commands,
                 sender,
                 options,
+                voices,
                 NullLogger<TelegramTalkDialogHandler>.Instance);
         }
 

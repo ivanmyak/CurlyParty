@@ -21,6 +21,7 @@ public sealed class TelegramTalkDialogHandler(
     TelegramCommandHandler commands,
     TelegramSender sender,
     IOptions<TelegramOptions> options,
+    TtsVoiceCatalog voices,
     ILogger<TelegramTalkDialogHandler> logger)
 {
     private const string CallbackPrefix = "talk:";
@@ -291,7 +292,7 @@ public sealed class TelegramTalkDialogHandler(
 
         if (action.StartsWith("voice:", StringComparison.OrdinalIgnoreCase))
         {
-            var pickedVoice = TtsVoices.Find(action["voice:".Length..]);
+            var pickedVoice = voices.Find(action["voice:".Length..]);
             if (pickedVoice is not null)
                 draft.VoiceId = pickedVoice.Id;
 
@@ -425,13 +426,14 @@ public sealed class TelegramTalkDialogHandler(
 
     private async Task RenderVoiceStepAsync(TalkDraft draft, CancellationToken cancellationToken)
     {
-        var current = TtsVoices.Find(draft.VoiceId) ?? TtsVoices.Find(TtsVoices.DefaultId);
+        var available = voices.GetVoices();
+        var current = TtsVoices.Find(draft.VoiceId, available) ?? TtsVoices.Find(TtsVoices.DefaultId, available);
         var text =
             "🎤 Выберите голос озвучки\n\n" +
             $"Текущий: {current?.DisplayName} ({current?.Id})";
 
         var rows = new List<InlineKeyboardButton[]>();
-        foreach (var voice in TtsVoices.All)
+        foreach (var voice in available)
         {
             var title = voice.Id == current?.Id
                 ? $"✅ {voice.DisplayName} — {voice.Description}"
@@ -521,12 +523,13 @@ public sealed class TelegramTalkDialogHandler(
         draft.Hint = null;
     }
 
-    private static (string Text, InlineKeyboardMarkup Keyboard) BuildMenu(TalkDraft draft)
+    private (string Text, InlineKeyboardMarkup Keyboard) BuildMenu(TalkDraft draft)
     {
         var target = string.IsNullOrWhiteSpace(draft.TargetQuery)
             ? "себе (этот чат)"
             : draft.TargetName ?? draft.TargetQuery;
-        var voice = TtsVoices.Find(draft.VoiceId) ?? TtsVoices.Find(TtsVoices.DefaultId);
+        var available = voices.GetVoices();
+        var voice = TtsVoices.Find(draft.VoiceId, available) ?? TtsVoices.Find(TtsVoices.DefaultId, available);
 
         var text =
             "🎙 Озвучить текст\n\n" +

@@ -258,6 +258,7 @@ public sealed class VoiceTrainingServiceTests : IDisposable
         Assert.Contains("готово", statusMessage);
         Assert.Contains("100%", statusMessage);
         Assert.Contains("ru_RU-curlyfox-medium.onnx", statusMessage);
+        Assert.Contains("`curlyfox`", statusMessage);
         Assert.True(byVoiceOk);
         Assert.Equal(statusMessage, byVoiceMessage);
         Assert.False(missingOk);

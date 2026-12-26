@@ -150,7 +150,8 @@ public sealed class VoiceTrainingService
             $"{selectedUser.DisplayName} ({selectedUser.UserId}), записей: {matchedSessions.Count}, эпох: {usedEpochs}.\n" +
             $"Проверить статус: `/voice-train-status job` с аргументом `{jobId}`. " +
             "Нужен запущенный сервис voice-trainer (`scripts\\compose-up.ps1 -WithTraining`). " +
-            $"После обучения голос выбирается в `/talk` значением `ru_RU-{voiceId}-medium.onnx`.");
+            $"Когда статус станет «готово», голос появится в списке `/talk` как `{voiceId}` " +
+            $"(файл `ru_RU-{voiceId}-medium.onnx`).");
     }
 
     /// <summary>Возвращает статус задания обучения по его ID или идентификатору голоса.</summary>
@@ -247,6 +248,11 @@ public sealed class VoiceTrainingService
             builder.Append($" — {status.Message}");
         if (!string.IsNullOrWhiteSpace(status.ModelFile))
             builder.Append($". Модель: {status.ModelFile}");
+        if (string.Equals(status.State, "completed", StringComparison.OrdinalIgnoreCase) &&
+            !string.IsNullOrWhiteSpace(status.VoiceId))
+        {
+            builder.Append($". Голос доступен в `/talk` как `{status.VoiceId}`");
+        }
         if (!string.IsNullOrWhiteSpace(status.LogTail) &&
             string.Equals(status.State, "failed", StringComparison.OrdinalIgnoreCase))
         {

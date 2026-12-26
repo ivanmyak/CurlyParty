@@ -1,6 +1,7 @@
 using CurlyBot.Clients;
 using CurlyBot.Contracts;
 using CurlyBot.Contracts.Messaging;
+using CurlyBot.Contracts.Tts;
 using CurlyBot.DiscordBot.Interfaces;
 using CurlyBot.DiscordBot.Services;
 using CurlyBot.Messaging;
@@ -81,6 +82,7 @@ internal class Program
                     RabbitTopology.DeliveryQueue(Platforms.Discord),
                     RabbitTopology.DeliveryRoutingKey(Platforms.Discord));
 
+                services.AddSingleton(new TtsVoiceCatalog(context.Configuration["Tts:ModelsPath"]));
                 services.AddSingleton<MoveUserManager>();
                 services.AddSingleton<LoggingService>();
                 services.AddSingleton<LinkInteractionHandler>();

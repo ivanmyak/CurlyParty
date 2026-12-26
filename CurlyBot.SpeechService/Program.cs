@@ -17,6 +17,8 @@ builder.Services.AddHttpClient("tts-engine", client =>
     client.Timeout = TimeSpan.FromSeconds(speech.TimeoutSeconds);
 });
 
+var voiceCatalog = new TtsVoiceCatalog(speech.ModelsPath);
+builder.Services.AddSingleton(voiceCatalog);
 builder.Services.AddSingleton<SpeechSynthesisService>();
 builder.Services.AddRabbitMqConsumer<SpeechRequested, SpeechRequestHandler>(
     RabbitTopology.SpeechRequestsQueue,
@@ -33,7 +35,8 @@ app.MapGet("/health", () => Results.Ok(new
     engine = speech.EngineUrl,
     output = Path.GetFullPath(speech.OutputPath),
     defaultVoice = speech.VoiceModel,
-    voices = TtsVoices.All.Select(voice => new { voice.Id, voice.DisplayName, voice.ModelFile })
+    models = speech.ModelsPath,
+    voices = voiceCatalog.GetVoices().Select(voice => new { voice.Id, voice.DisplayName, voice.ModelFile })
 }));
 
 app.Run();
