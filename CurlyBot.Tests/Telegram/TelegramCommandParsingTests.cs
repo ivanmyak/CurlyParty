@@ -13,7 +13,7 @@ public sealed class TelegramCommandParsingTests
     [InlineData("обычный текст", "", "")]
     public void SplitCommand_ParsesCommandAndArguments(string text, string expectedCommand, string expectedArgs)
     {
-        var (command, args) = TelegramCommandHandler.SplitCommand(text);
+        var (command, args) = TelegramCommandParser.SplitCommand(text);
 
         Assert.Equal(expectedCommand, command);
         Assert.Equal(expectedArgs, args);
@@ -28,12 +28,12 @@ public sealed class TelegramCommandParsingTests
     [InlineData("иван", false)]
     [InlineData("", false)]
     public void LooksLikeReference_RecognizesLinksAndNumericIds(string token, bool expected)
-        => Assert.Equal(expected, TelegramCommandHandler.LooksLikeReference(token));
+        => Assert.Equal(expected, TelegramCommandParser.LooksLikeReference(token));
 
     [Fact]
     public void ParseFlags_DefaultsToCrossPlatformDelivery()
     {
-        var (tokens, personal, currentOnly, voice) = TelegramCommandHandler.ParseFlags("привет мир");
+        var (tokens, personal, currentOnly, voice) = TelegramCommandParser.ParseFlags("привет мир");
 
         Assert.Equal(new[] { "привет", "мир" }, tokens);
         Assert.False(personal);
@@ -52,7 +52,7 @@ public sealed class TelegramCommandParsingTests
     [InlineData("--pm привет --cross=false", true, true)]
     public void ParseFlags_HandlesNamedFlags(string args, bool expectedPersonal, bool expectedCurrentOnly)
     {
-        var (tokens, personal, currentOnly, voice) = TelegramCommandHandler.ParseFlags(args);
+        var (tokens, personal, currentOnly, voice) = TelegramCommandParser.ParseFlags(args);
 
         Assert.Equal(new[] { "привет" }, tokens);
         Assert.Equal(expectedPersonal, personal);
@@ -69,7 +69,7 @@ public sealed class TelegramCommandParsingTests
         bool expectedPersonal,
         bool expectedCurrentOnly)
     {
-        var (tokens, personal, currentOnly, voice) = TelegramCommandHandler.ParseFlags(args);
+        var (tokens, personal, currentOnly, voice) = TelegramCommandParser.ParseFlags(args);
 
         Assert.Equal(expectedTokens, tokens);
         Assert.Equal(expectedPersonal, personal);
@@ -81,12 +81,35 @@ public sealed class TelegramCommandParsingTests
     [InlineData("@ivan false")]
     public void ParseFlags_DoesNotTreatReferenceAsFlagTextItself(string args)
     {
-        var (tokens, personal, currentOnly, voice) = TelegramCommandHandler.ParseFlags(args);
+        var (tokens, personal, currentOnly, voice) = TelegramCommandParser.ParseFlags(args);
 
         Assert.Equal(args.Split(' '), tokens);
         Assert.False(personal);
         Assert.True(currentOnly);
         Assert.Null(voice);
+    }
+
+    [Fact]
+    public void ParseFlags_EmptyArgs_ReturnsDefaults()
+    {
+        var (tokens, personal, currentOnly, voice) = TelegramCommandParser.ParseFlags("   ");
+
+        Assert.Empty(tokens);
+        Assert.False(personal);
+        Assert.True(currentOnly);
+        Assert.Null(voice);
+    }
+
+    [Fact]
+    public void ParseFlags_CombinesNamedFlagsAndVoice()
+    {
+        var (tokens, personal, currentOnly, voice) =
+            TelegramCommandParser.ParseFlags("--pm привет --voice=irina мир --cross");
+
+        Assert.Equal(new[] { "привет", "мир" }, tokens);
+        Assert.True(personal);
+        Assert.False(currentOnly);
+        Assert.Equal("irina", voice);
     }
 
     [Theory]
@@ -96,7 +119,7 @@ public sealed class TelegramCommandParsingTests
     [InlineData("привет --voice", new[] { "привет" }, "")]
     public void ParseFlags_ExtractsVoice(string args, string[] expectedTokens, string expectedVoice)
     {
-        var (tokens, _, _, voice) = TelegramCommandHandler.ParseFlags(args);
+        var (tokens, _, _, voice) = TelegramCommandParser.ParseFlags(args);
 
         Assert.Equal(expectedTokens, tokens);
         Assert.Equal(expectedVoice, voice);

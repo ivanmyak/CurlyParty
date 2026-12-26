@@ -1,4 +1,4 @@
-using CurlyBot.Clients;
+﻿using CurlyBot.Clients;
 using CurlyBot.Contracts;
 using CurlyBot.Contracts.Identity;
 using CurlyBot.Contracts.Tts;
@@ -25,11 +25,6 @@ public sealed class TelegramCommandHandler(
 {
     private readonly TelegramOptions _options = options.Value;
 
-    private static readonly HashSet<string> ReferencePrefixes = new(StringComparer.OrdinalIgnoreCase)
-    {
-        "@", "tg:", "telegram:", "discord:", "ds:", "http://", "https://", "tg://"
-    };
-
     /// <summary>Разбирает и выполняет команду Telegram-бота.</summary>
     /// <param name="message">Сообщение с командой.</param>
     /// <param name="text">Полный текст сообщения.</param>
@@ -40,7 +35,7 @@ public sealed class TelegramCommandHandler(
         if (message.From is null)
             return;
 
-        var (command, args) = SplitCommand(text);
+        var (command, args) = TelegramCommandParser.SplitCommand(text);
         if (command.Length == 0)
             return;
 
@@ -124,7 +119,7 @@ public sealed class TelegramCommandHandler(
     /// <returns>Задача озвучки и доставки.</returns>
     public async Task ExecuteTalkAsync(Message message, string args, CancellationToken cancellationToken)
     {
-        var (tokens, personal, currentOnly, voiceArg) = ParseFlags(args);
+        var (tokens, personal, currentOnly, voiceArg) = TelegramCommandParser.ParseFlags(args);
 
         if (tokens.Count == 0)
         {
@@ -153,7 +148,7 @@ public sealed class TelegramCommandHandler(
 
         AccountDto? target = null;
 
-        if (LooksLikeReference(tokens[0]))
+        if (TelegramCommandParser.LooksLikeReference(tokens[0]))
         {
             var resolved = await ResolveSingleAsync(tokens[0], cancellationToken);
             if (resolved.Error is not null)
@@ -472,7 +467,7 @@ public sealed class TelegramCommandHandler(
             return;
         }
 
-        var tokens = SplitArgs(args);
+        var tokens = TelegramCommandParser.SplitArgs(args);
         if (tokens.Count < 2)
         {
             await ReplyAsync(
@@ -691,107 +686,4 @@ public sealed class TelegramCommandHandler(
 
     private Task ReplyAsync(Message message, string text, CancellationToken cancellationToken)
         => sender.TrySendTextAsync(message.Chat.Id, text, cancellationToken: cancellationToken);
-
-    internal static (string Command, string Args) SplitCommand(string text)
-    {
-        var trimmed = text.TrimStart();
-        if (!trimmed.StartsWith('/'))
-            return (string.Empty, string.Empty);
-
-        var spaceIndex = trimmed.IndexOf(' ');
-        var command = spaceIndex < 0 ? trimmed : trimmed[..spaceIndex];
-        var args = spaceIndex < 0 ? string.Empty : trimmed[(spaceIndex + 1)..].Trim();
-
-        var atIndex = command.IndexOf('@');
-        if (atIndex > 0)
-            command = command[..atIndex];
-
-        return (command.ToLowerInvariant(), args);
-    }
-
-    private static List<string> SplitArgs(string args)
-        => args.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).ToList();
-
-    internal static bool LooksLikeReference(string token)
-        => token.Length > 0 &&
-           (ReferencePrefixes.Any(prefix => token.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) ||
-            token.All(char.IsDigit));
-
-    internal static (List<string> Tokens, bool Personal, bool CurrentOnly, string? Voice) ParseFlags(string args)
-    {
-        var tokens = SplitArgs(args);
-        var personal = false;
-        var currentOnly = true;
-        string? voice = null;
-
-        for (var i = tokens.Count - 1; i >= 0; i--)
-        {
-            var token = tokens[i];
-            if (token.StartsWith("--", StringComparison.Ordinal))
-            {
-                var parts = token[2..].Split('=', 2);
-                var name = parts[0];
-                var value = parts.Length > 1 ? parts[1] : null;
-
-                switch (name.ToLowerInvariant())
-                {
-                    case "pm":
-                    case "personal":
-                        personal = value is null || !bool.TryParse(value, out var pm) || pm;
-                        tokens.RemoveAt(i);
-                        continue;
-                    case "cross":
-                        currentOnly = value is not null && bool.TryParse(value, out var cross) && !cross;
-                        tokens.RemoveAt(i);
-                        continue;
-                    case "only":
-                    case "current-only":
-                        currentOnly = value is null || !bool.TryParse(value, out var only) || only;
-                        tokens.RemoveAt(i);
-                        continue;
-                    case "voice":
-                    case "голос":
-                        if (value is null && i + 1 < tokens.Count)
-                        {
-                            value = tokens[i + 1];
-                            tokens.RemoveAt(i + 1);
-                        }
-
-                        voice = value ?? string.Empty;
-                        tokens.RemoveAt(i);
-                        continue;
-                }
-            }
-        }
-
-        // Позиционные флаги в конце: <текст> [personal] [current-only].
-        if (tokens.Count >= 3 &&
-            bool.TryParse(tokens[^2], out var positionalPersonal) &&
-            bool.TryParse(tokens[^1], out var positionalOnly) &&
-            IsValidFlagSplit(tokens, 2))
-        {
-            personal = positionalPersonal;
-            currentOnly = positionalOnly;
-            tokens.RemoveRange(tokens.Count - 2, 2);
-        }
-        else if (tokens.Count >= 2 &&
-                 bool.TryParse(tokens[^1], out var positionalPersonalOnly) &&
-                 IsValidFlagSplit(tokens, 1))
-        {
-            personal = positionalPersonalOnly;
-            tokens.RemoveAt(tokens.Count - 1);
-        }
-
-        return (tokens, personal, currentOnly, voice);
-    }
-
-    private static bool IsValidFlagSplit(List<string> tokens, int flagsToRemove)
-    {
-        var remaining = tokens.Count - flagsToRemove;
-        if (remaining < 1)
-            return false;
-
-        // Если остаётся только ссылка на получателя, это не флаг, а сам текст.
-        return remaining >= 2 || !LooksLikeReference(tokens[0]);
-    }
 }
