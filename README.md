@@ -284,13 +284,15 @@ TTS-движок — собственный контейнер `tts-engine` (`py
 
 ## Тесты и CI
 
-Тестовый проект `CurlyBot.Tests` использует xUnit и покрывает три области:
+Тестовый проект `CurlyBot.Tests` использует xUnit и покрывает основные области:
 
 | Область | Что проверяется |
 | --- | --- |
-| `Contracts` и разбор команд Telegram | `AccountQuery`, `AccountPeople`, `SplitCommand`, `ParseFlags`, `LooksLikeReference`, `LateMessage` |
+| `Contracts` и разбор команд Telegram | `AccountQuery`, `AccountPeople`, `TelegramCommandParser` (`SplitCommand`, `ParseFlags`, `LooksLikeReference`), `LateMessage` |
 | `CurlyBot.TelegramBot` | `TelegramSender` (доставка, блокировки, голос), `TelegramTalkDialogHandler` (мастер `/talk`, кнопки, голос, получатели), `TalkDialogState` |
-| `CurlyBot.Messaging` | публикация JSON в RabbitMQ, обработка события consumer'ом, отправка ошибки в DLQ |
+| `CurlyBot.Messaging` | публикация JSON в RabbitMQ, обработка события consumer'ом, повторы через `.retry` и отправка в DLQ |
+| `CurlyBot.Clients` | `SpeechSynthesisClient` (публикация запроса, ответ, ошибка, таймаут), `CrossPlatformDeliveryClient` |
+| `CurlyBot.SpeechService` | `SpeechSynthesisService`: выбор голоса, кэш по модели и тексту, ошибки HTTP |
 | `CurlyBot.IdentityService` | `IdentityStore` на PostgreSQL, `LinkService`: поиск, связка, подтверждение, отказ, cooldown, административная связка и разрыв; HTTP API через `WebApplicationFactory`: аккаунты, поиск, связки, admin/unlink |
 
 Интеграционные тесты поднимают временные контейнеры `postgres:17-alpine` и
