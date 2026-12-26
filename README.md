@@ -32,6 +32,9 @@ Telegram ─┘                  │
 | `CurlyBot.IdentityService` | Аккаунты, поиск пользователей, связки, HTTP API |
 | `CurlyBot.SpeechService` | Синтез речи через TTS-движок (`tts-engine`), кэш WAV/OGG |
 
+`voice-trainer/` — Python-сервис обучения новых голосов Piper по записям
+Discord-бота; запускается профилем compose `training` по требованию.
+
 `CurlyBot.Domain` больше не используется: его контракты перенесены в
 `CurlyBot.Contracts`.
 
@@ -102,7 +105,12 @@ scripts\compose-up.ps1 -Mode debug -Down   # остановить дебагов
 
 scripts\compose-up.ps1 -NoBuild            # без пересборки образов
 scripts\compose-up.ps1 -Force              # без проверки портов
+scripts\compose-up.ps1 -WithTraining       # добавить voice-trainer (профиль training)
 ```
+
+Сервис `voice-trainer` (обучение голосов Piper, тяжёлый образ с `torch` и
+`faster-whisper`) не стартует по умолчанию — его включает ключ `-WithTraining`
+или профиль compose `training`:
 
 Скрипт всегда запускает `up -d --build --force-recreate --remove-orphans`:
 образы пересобираются по актуальным исходникам, а контейнеры пересоздаются
@@ -116,6 +124,7 @@ scripts\compose-up.ps1 -Force              # без проверки порто�
 
 ```bash
 docker compose -f docker-compose.yml up -d --build --force-recreate --remove-orphans
+docker compose --profile training -f docker-compose.yml up -d --build --force-recreate --remove-orphans
 docker compose --env-file debug.env -f docker-compose.debug.yml up -d --build --force-recreate --remove-orphans
 docker compose -f docker-compose.debug.yml down --remove-orphans
 ```
@@ -125,7 +134,7 @@ docker compose -f docker-compose.debug.yml down --remove-orphans
 
 | Каталог на хосте | Куда монтируется | Что содержит |
 | --- | --- | --- |
-| `CurlyBot.DiscordBot/Data` | `/app/Data` | `activity_mapping.json`, `tracking.json`, `discord-state.json`, `voice-samples/` |
+| `CurlyBot.DiscordBot/Data` | `/app/Data` | `activity_mapping.json`, `tracking.json`, `discord-state.json`, `voice-samples/`, `voice-training/` |
 | `CurlyBot.DiscordBot/Data/tts-records` | `/data/tts` | WAV/OGG, сгенерированные SpeechService |
 
 Оба каталога в `.gitignore`, поэтому записи озвучки не попадут в коммиты.
@@ -187,8 +196,10 @@ Host=postgresdb;Port=5432;Database=curlypartydb;Username=curlyparty;Password=cur
 | `Speech__EngineUrl` | Адрес TTS-движка (в compose — `http://tts:5000`) |
 | `Speech__OutputPath` | Каталог кэша озвучки (в compose — `/data/tts`) |
 | `TTS_DEFAULT_VOICE` | Голос по умолчанию в TTS-движке (по умолчанию `ru_RU-denis-medium.onnx`) |
-| `VoiceTraining__AdminUsernames__0` | Discord-имена администраторов записи голоса (по умолчанию `curly_fox`) |
+| `VoiceTraining__AdminUsernames__0`, `VoiceTraining__AdminUserIds__0` | Discord-имена и ID администраторов записи голоса (по умолчанию `curly_fox`) |
 | `VoiceTraining__SamplesPath` | Каталог голосовых образцов (по умолчанию `Data/voice-samples`) |
+| `VoiceTraining__TrainingPath` | Каталог заданий и статусов `voice-trainer` (по умолчанию `Data/voice-training`) |
+| `VoiceTraining__DefaultEpochs`, `VoiceTraining__MaxEpochs` | Эпох обучения по умолчанию (50) и допустимый максимум (500) |
 | `VoiceSettings__MaxTextLength` | Максимальная длина текста для Discord |
 | `Telegram__MaxTextLength` | Максимальная длина текста для Telegram |
 
@@ -201,12 +212,20 @@ Host=postgresdb;Port=5432;Database=curlypartydb;Username=curlyparty;Password=cur
   участники текущего сервера, ниже — сохранённые аккаунты из базы связок
   (Discord и Telegram) с отображаемыми именами. Если
   `is-in-current-service-only=false`, копия уйдёт связанному аккаунту в Telegram.
-  `voice` выбирает голос: `denis` (по умолчанию), `dmitri`, `irina`, `ruslan`.
+  `voice` выбирает голос: `denis` (по умолчанию), `dmitri`, `irina`, `ruslan`
+  или файл обученной модели, например `ru_RU-curlyfox-medium.onnx`.
 - `/voice-record start|stop` — запись голосовых образцов участников голосового
   канала (только администратору, по умолчанию `curly_fox`). Бот подключается к
   каналу и пишет каждого участника в отдельный WAV в `Data/voice-samples/session_*`
   вместе с `session.json`. Запись автоматически останавливается через
   `VoiceTraining__MaxRecordingMinutes` минут (по умолчанию 60).
+- `/voice-train <user> [voice] [epochs]` — поставить задание на обучение нового
+  голоса Piper по записям участника (только администратору). `user` — Discord ID,
+  упоминание или имя из сохранённых сессий; `voice` — латинский идентификатор
+  (по умолчанию выводится из имени), `epochs` — число эпох. Задание кладётся в
+  `Data/voice-training/jobs`, его забирает сервис `voice-trainer`.
+- `/voice-train-status <job>` — состояние задания (ID задания или идентификатор
+  голоса): подготовка записей, распознавание речи, обучение, экспорт, ошибка.
 - `/linkme <@username|ссылка|ID>` — запросить связку с аккаунтом другого сервиса.
 - `/linkuser <@discord-user> <@username|ссылка|ID>` — связка администратором.
 - `/unlinkme`, `/unlinkuser`, `/linkstatus` — управление и просмотр связок.
@@ -228,8 +247,16 @@ TTS-движок — собственный контейнер `tts-engine` (`py
 (без `voice` — голос по умолчанию), `GET /health`, `GET /voices`. Голос
 передаётся в `SpeechRequested.Voice`, кэш SpeechService учитывает модель.
 Записанные в Discord образцы (`Data/voice-samples/session_*/*.wav` и
-`session.json`) — сырьё для обучения нового голоса piper; обучение выполняется
-внешним `piper-train` по полученным сессиям.
+`session.json`) — сырьё для обучения нового голоса. Сервис `voice-trainer`
+(`scripts\compose-up.ps1 -WithTraining` или профиль compose `training`) забирает
+задания из `Data/voice-training/jobs`, вырезает фрагменты речи по паузам,
+распознаёт текст через `faster-whisper`, обучает голос `piper_tts.train fit` и
+экспортирует модель `ru_RU-<голос>-medium.onnx` вместе с `.json` в
+`models/tts-models`. Готовый голос выбирается в `/talk` значением
+`ru_RU-<голос>-medium.onnx` (в Telegram — `--voice ru_RU-<голос>-medium.onnx`).
+Прогресс пишется в `Data/voice-training/status/*.json`. Для ускорения обучения
+можно задать `TRAIN_WARMSTART_CKPT` — checkpoint базовой модели Piper; число
+эпох по умолчанию регулируется `TRAIN_DEFAULT_EPOCHS`.
 
 ### Telegram
 
@@ -249,7 +276,8 @@ TTS-движок — собственный контейнер `tts-engine` (`py
 - `/talk <@username|ссылка|ID> <текст> [true|false] [true|false] [--voice голос]` —
   озвучить другому пользователю. Последние два флага: личное сообщение и
   «только текущий сервис». Поддерживаются именованные флаги `--pm`, `--only`,
-  `--cross`, `--voice` (он же `--голос`), например `--voice irina`. Голос также
+  `--cross`, `--voice` (он же `--голос`), например `--voice irina` или
+  `--voice ru_RU-curlyfox-medium.onnx`. Голос также
   выбирается кнопкой «Голос» в мастере. Готовая озвучка всегда дублируется
   отправителю в личные сообщения Telegram, как и в Discord: получатель слышит её
   у себя, автор — у себя.
@@ -288,8 +316,9 @@ TTS-движок — собственный контейнер `tts-engine` (`py
 
 | Область | Что проверяется |
 | --- | --- |
-| `Contracts` и разбор команд Telegram | `AccountQuery`, `AccountPeople`, `TelegramCommandParser` (`SplitCommand`, `ParseFlags`, `LooksLikeReference`), `LateMessage` |
+| `Contracts` и разбор команд Telegram | `AccountQuery`, `AccountPeople`, `TelegramCommandParser` (`SplitCommand`, `ParseFlags`, `LooksLikeReference`), `TtsVoices`, `LateMessage` |
 | `CurlyBot.TelegramBot` | `TelegramSender` (доставка, блокировки, голос), `TelegramTalkDialogHandler` (мастер `/talk`, кнопки, голос, получатели), `TalkDialogState` |
+| `CurlyBot.DiscordBot` | `VoiceTrainingService`: поиск записей по пользователю, задание для `voice-trainer`, статусы обучения |
 | `CurlyBot.Messaging` | публикация JSON в RabbitMQ, обработка события consumer'ом, повторы через `.retry` и отправка в DLQ |
 | `CurlyBot.Clients` | `SpeechSynthesisClient` (публикация запроса, ответ, ошибка, таймаут), `CrossPlatformDeliveryClient` |
 | `CurlyBot.SpeechService` | `SpeechSynthesisService`: выбор голоса, кэш по модели и тексту, ошибки HTTP |

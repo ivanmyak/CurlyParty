@@ -133,8 +133,8 @@ public sealed class TelegramCommandHandler(
         var voiceId = TtsVoices.DefaultId;
         if (voiceArg is not null)
         {
-            var selectedVoice = TtsVoices.Find(voiceArg);
-            if (selectedVoice is null)
+            var normalizedVoice = TtsVoices.NormalizeSelection(voiceArg);
+            if (normalizedVoice is null)
             {
                 await ReplyAsync(
                     message,
@@ -143,7 +143,7 @@ public sealed class TelegramCommandHandler(
                 return;
             }
 
-            voiceId = selectedVoice.Id;
+            voiceId = normalizedVoice;
         }
 
         AccountDto? target = null;
@@ -268,7 +268,7 @@ public sealed class TelegramCommandHandler(
         var isSelf = effectiveTarget.Platform == Platforms.Telegram &&
                      effectiveTarget.ExternalId == caller.ExternalId;
 
-        var selectedVoice = TtsVoices.Find(voice) ?? TtsVoices.Find(TtsVoices.DefaultId);
+        var voiceSpec = TtsVoices.NormalizeSelection(voice) ?? TtsVoices.DefaultId;
 
         logger.LogInformation(
             "[TELEGRAM/TALK] Caller={Caller}({CallerId}), Target={TargetPlatform}/{TargetId} ({TargetName}), PM={PM}, CurrentOnly={CurrentOnly}, Voice={Voice}, Text=\"{Text}\"",
@@ -279,7 +279,7 @@ public sealed class TelegramCommandHandler(
             effectiveTarget.DisplayName,
             personal,
             currentOnly,
-            selectedVoice?.Id ?? "<default>",
+            voiceSpec,
             text);
 
         var messages = new List<string>();
@@ -287,7 +287,7 @@ public sealed class TelegramCommandHandler(
 
         try
         {
-            speechResult = await speech.SynthesizeAsync(text, selectedVoice?.Id, cancellationToken);
+            speechResult = await speech.SynthesizeAsync(text, voiceSpec, cancellationToken);
         }
         catch (Exception ex)
         {

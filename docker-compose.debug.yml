@@ -147,6 +147,28 @@ services:
     volumes:
       - ./models/tts-models:/app/models
 
+  voice-trainer:
+    container_name: curlyparty-voice-trainer-container
+    image: ${DOCKER_REGISTRY-}curlyparty-voice-trainer
+    build:
+      context: .
+      dockerfile: voice-trainer/Dockerfile
+    profiles: ["training"]
+    restart: unless-stopped
+    environment:
+      VOICE_SAMPLES_DIR: /app/Data/voice-samples
+      VOICE_TRAINING_DIR: /app/Data/voice-training
+      TTS_MODELS_DIR: /app/models
+      TRAIN_DEFAULT_EPOCHS: "50"
+      TRAIN_BATCH_SIZE: "4"
+      ASR_MODEL: small
+      ASR_LANGUAGE: ru
+      ASR_DEVICE: cpu
+      ASR_COMPUTE_TYPE: int8
+    volumes:
+      - ./CurlyBot.DiscordBot/Data:/app/Data
+      - ./models/tts-models:/app/models
+
 networks:
   shared-net:
     external: true

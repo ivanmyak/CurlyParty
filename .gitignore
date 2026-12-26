@@ -371,3 +371,6 @@ FodyWeavers.xsd
 /CurlyBot.DiscordBot/Data/activity_mapping.json
 /CurlyBot.DiscordBot/Data/tts-records
 /CurlyBot.DiscordBot/Data/tracking.json
+/CurlyBot.DiscordBot/Data/discord-state.json
+/CurlyBot.DiscordBot/Data/voice-samples
+/CurlyBot.DiscordBot/Data/voice-training

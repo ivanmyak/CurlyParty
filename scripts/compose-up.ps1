@@ -29,6 +29,10 @@
 .PARAMETER Force
     Не проверять занятость портов 5432 и 5000 перед запуском основного оркестра.
 
+.PARAMETER WithTraining
+    Запустить также профиль training с сервисом voice-trainer для обучения
+    новых голосов Piper (тяжёлый образ с torch и faster-whisper).
+
 .PARAMETER EnvFile
     Файл с переменными для интерполяции compose. Если не указан, для основного
     оркестра используется `env.env`, для дебагового — `debug.env`, а при его
@@ -56,6 +60,8 @@ param(
     [switch]$NoBuild,
 
     [switch]$Force,
+
+    [switch]$WithTraining,
 
     [string]$EnvFile
 )
@@ -217,7 +223,12 @@ if ($Mode -eq 'main' -and -not $Force) {
 # с прежним кодом и старыми bind-монтированиями.
 $composeArguments = $composeBase + @(
     '-f', $current.File,
-    '-p', $current.Project,
+    '-p', $current.Project
+)
+if ($WithTraining) {
+    $composeArguments += @('--profile', 'training')
+}
+$composeArguments += @(
     'up', '-d',
     '--force-recreate',
     '--remove-orphans'

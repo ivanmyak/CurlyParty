@@ -75,11 +75,7 @@ namespace CurlyBot.DiscordBot.Commands
             string? user = null,
             [Summary("is-personal-message", "Отправить сразу в личку (true) или пытаться в голосовой (false)")] bool isPersonalMessage = false,
             [Summary("is-in-current-service-only", "true — только Discord; false — дополнительно связанному аккаунту в Telegram")] bool isInCurrentServiceOnly = true,
-            [Summary("voice", "Голос озвучки")]
-            [Choice("Денис", "denis")]
-            [Choice("Дмитрий", "dmitri")]
-            [Choice("Ирина", "irina")]
-            [Choice("Руслан", "ruslan")]
+            [Summary("voice", "Голос: denis, dmitri, irina, ruslan или файл модели ru_RU-имя-medium.onnx")]
             string? voice = null)
         {
             if (string.IsNullOrWhiteSpace(text))
@@ -126,7 +122,8 @@ namespace CurlyBot.DiscordBot.Commands
                 return;
             }
 
-            var selectedVoice = TtsVoices.Find(voice) ?? (string.IsNullOrWhiteSpace(voice) ? TtsVoices.Find(TtsVoices.DefaultId) : null);
+            var selectedVoice = TtsVoices.NormalizeSelection(voice) ??
+                                (string.IsNullOrWhiteSpace(voice) ? TtsVoices.DefaultId : null);
             if (selectedVoice is null)
             {
                 await RespondAsync(
@@ -143,7 +140,7 @@ namespace CurlyBot.DiscordBot.Commands
                 "[TALK] Caller={Caller}({CallerId}), Target={TargetPlatform}/{TargetId} ({TargetName}), PM={PM}, CurrentOnly={CurrentOnly}, Voice={Voice}, Text=\"{Text}\"",
                 caller.DisplayName, caller.Id,
                 target.Platform, target.ExternalId, target.DisplayName,
-                isPersonalMessage, isInCurrentServiceOnly, selectedVoice.Id, text);
+                isPersonalMessage, isInCurrentServiceOnly, selectedVoice, text);
 
             if (target.Platform == Platforms.Telegram)
             {
@@ -155,7 +152,7 @@ namespace CurlyBot.DiscordBot.Commands
                     isPersonalMessage,
                     isInCurrentServiceOnly,
                     isSelf,
-                    selectedVoice.Id);
+                    selectedVoice);
                 return;
             }
 
@@ -167,7 +164,7 @@ namespace CurlyBot.DiscordBot.Commands
                 isPersonalMessage,
                 isInCurrentServiceOnly,
                 isSelf,
-                selectedVoice.Id);
+                selectedVoice);
         }
 
         private async Task HandleDiscordTargetAsync(

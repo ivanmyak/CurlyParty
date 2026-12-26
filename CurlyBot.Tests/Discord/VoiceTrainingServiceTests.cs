@@ -1,0 +1,291 @@
+using System.Text.Json;
+using CurlyBot.DiscordBot.Services;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Logging.Abstractions;
+
+namespace CurlyBot.Tests.Discord;
+
+public sealed class VoiceTrainingServiceTests : IDisposable
+{
+    private readonly string _root =
+        Path.Combine(Path.GetTempPath(), "curlyparty-voice-training-tests-" + Guid.NewGuid().ToString("N"));
+
+    private string SamplesPath => Path.Combine(_root, "voice-samples");
+
+    private string TrainingPath => Path.Combine(_root, "voice-training");
+
+    public void Dispose()
+    {
+        if (Directory.Exists(_root))
+            Directory.Delete(_root, recursive: true);
+    }
+
+    private VoiceTrainingService CreateService(int defaultEpochs = 50, int maxEpochs = 500)
+    {
+        var configuration = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["VoiceTraining:SamplesPath"] = SamplesPath,
+                ["VoiceTraining:TrainingPath"] = TrainingPath,
+                ["VoiceTraining:DefaultEpochs"] = defaultEpochs.ToString(),
+                ["VoiceTraining:MaxEpochs"] = maxEpochs.ToString()
+            })
+            .Build();
+
+        return new VoiceTrainingService(configuration, NullLogger<VoiceTrainingService>.Instance);
+    }
+
+    private void WriteSession(
+        string sessionName,
+        params (ulong Id, string Username, string DisplayName, string FileName)[] users)
+    {
+        var sessionDir = Path.Combine(SamplesPath, sessionName);
+        Directory.CreateDirectory(sessionDir);
+
+        var metadata = new
+        {
+            StartedAt = DateTimeOffset.UtcNow.AddHours(-1),
+            StoppedAt = DateTimeOffset.UtcNow,
+            GuildId = 1UL,
+            ChannelId = 2UL,
+            ChannelName = "voice",
+            Users = users.Select(user =>
+            {
+                if (!string.IsNullOrEmpty(user.FileName))
+                    File.WriteAllBytes(Path.Combine(sessionDir, user.FileName), new byte[64]);
+
+                return new
+                {
+                    UserId = user.Id,
+                    user.Username,
+                    user.DisplayName,
+                    user.FileName,
+                    AudioBytes = 64L
+                };
+            }).ToArray()
+        };
+
+        File.WriteAllText(
+            Path.Combine(sessionDir, "session.json"),
+            JsonSerializer.Serialize(metadata));
+    }
+
+    private string[] ReadJobFiles() =>
+        Directory.Exists(Path.Combine(TrainingPath, "jobs"))
+            ? Directory.GetFiles(Path.Combine(TrainingPath, "jobs"), "*.json")
+            : [];
+
+    [Fact]
+    public async Task StartAsync_FindsUserAcrossSessions_AndWritesJob()
+    {
+        WriteSession(
+            "session_20261226-100000",
+            (111UL, "Alice", "Алиса", "111.wav"));
+        WriteSession(
+            "session_20261226-110000",
+            (111UL, "Alice", "Алиса", "111.wav"),
+            (222UL, "Bob", "Боб", "222.wav"));
+        var service = CreateService();
+
+        var (ok, message) = await service.StartAsync("<@111>", "NewVoice", 12, 999UL);
+
+        Assert.True(ok, message);
+        var jobFile = Assert.Single(ReadJobFiles());
+        Assert.StartsWith("newvoice-", Path.GetFileName(jobFile));
+        Assert.Equal(
+            Path.Combine(TrainingPath, "jobs"),
+            Path.GetDirectoryName(jobFile));
+    }
+
+    [Fact]
+    public async Task StartAsync_WritesExpectedJobPayload_WithAllMatchingSessions()
+    {
+        WriteSession(
+            "session_20261226-100000",
+            (111UL, "Alice", "Алиса", "111.wav"));
+        WriteSession(
+            "session_20261226-110000",
+            (111UL, "Alice", "Алиса", "111.wav"));
+        var service = CreateService();
+
+        var (ok, message) = await service.StartAsync("<@111>", "NewVoice", 12, 999UL);
+
+        Assert.True(ok, message);
+        Assert.Contains("ru_RU-newvoice-medium.onnx", message);
+        var jobFile = Assert.Single(ReadJobFiles());
+        using var document = JsonDocument.Parse(await File.ReadAllTextAsync(jobFile));
+        var root = document.RootElement;
+        Assert.Equal("newvoice", root.GetProperty("voiceId").GetString());
+        Assert.Equal("111", root.GetProperty("userId").GetString());
+        Assert.Equal("Alice", root.GetProperty("username").GetString());
+        Assert.Equal("Алиса", root.GetProperty("displayName").GetString());
+        Assert.Equal(12, root.GetProperty("epochs").GetInt32());
+        Assert.Equal("999", root.GetProperty("requestedBy").GetString());
+        var sessions = root.GetProperty("sessions")
+            .EnumerateArray()
+            .Select(item => item.GetString()!)
+            .ToArray();
+        Assert.Equal(
+            ["session_20261226-100000", "session_20261226-110000"],
+            sessions);
+    }
+
+    [Fact]
+    public async Task StartAsync_AmbiguousUsername_AsksForId_AndIdResolvesUser()
+    {
+        WriteSession(
+            "session_20261226-100000",
+            (111UL, "alice", "Алиса", "111.wav"));
+        WriteSession(
+            "session_20261226-110000",
+            (222UL, "alice", "Алиса 2", "222.wav"));
+        var service = CreateService();
+
+        var (ambiguousOk, ambiguousMessage) = await service.StartAsync("alice", null, null, 1UL);
+
+        Assert.False(ambiguousOk);
+        Assert.Contains("111", ambiguousMessage);
+        Assert.Contains("222", ambiguousMessage);
+        Assert.Empty(ReadJobFiles());
+
+        var (ok, message) = await service.StartAsync("222", null, null, 1UL);
+
+        Assert.True(ok, message);
+        var jobFile = Assert.Single(ReadJobFiles());
+        using var document = JsonDocument.Parse(await File.ReadAllTextAsync(jobFile));
+        Assert.Equal("222", document.RootElement.GetProperty("userId").GetString());
+        Assert.Equal("alice", document.RootElement.GetProperty("voiceId").GetString());
+        Assert.Equal(50, document.RootElement.GetProperty("epochs").GetInt32());
+    }
+
+    [Fact]
+    public async Task StartAsync_CyrillicUsername_DerivesSafeVoiceId()
+    {
+        WriteSession(
+            "session_20261226-100000",
+            (111UL, "Иван", "Иван", "111.wav"));
+        var service = CreateService();
+
+        var (ok, message) = await service.StartAsync("111", null, null, 1UL);
+
+        Assert.True(ok, message);
+        var jobFile = Assert.Single(ReadJobFiles());
+        using var document = JsonDocument.Parse(await File.ReadAllTextAsync(jobFile));
+        Assert.Equal("voice111", document.RootElement.GetProperty("voiceId").GetString());
+    }
+
+    [Fact]
+    public async Task StartAsync_ValidatesInput()
+    {
+        WriteSession(
+            "session_20261226-100000",
+            (111UL, "Alice", "Алиса", "111.wav"));
+        var service = CreateService();
+
+        Assert.Contains("Укажите пользователя",
+            (await service.StartAsync("  ", null, null, 1UL)).Message);
+        Assert.Contains("Идентификатор голоса",
+            (await service.StartAsync("111", "Плохой голос", null, 1UL)).Message);
+        Assert.Contains("от 1 до 500",
+            (await service.StartAsync("111", "voice", 0, 1UL)).Message);
+        Assert.Contains("от 1 до 500",
+            (await service.StartAsync("111", "voice", 501, 1UL)).Message);
+        Assert.Empty(ReadJobFiles());
+    }
+
+    [Fact]
+    public async Task StartAsync_WithoutSessions_PointsToVoiceRecord()
+    {
+        var service = CreateService();
+
+        var (ok, message) = await service.StartAsync("111", null, null, 1UL);
+
+        Assert.False(ok);
+        Assert.Contains("/voice-record", message);
+    }
+
+    [Fact]
+    public async Task StartAsync_IgnoresSessionsWithMissingAudioFile()
+    {
+        WriteSession(
+            "session_20261226-100000",
+            (111UL, "Alice", "Алиса", "111.wav"));
+        File.Delete(Path.Combine(SamplesPath, "session_20261226-100000", "111.wav"));
+        var service = CreateService();
+
+        var (ok, message) = await service.StartAsync("111", null, null, 1UL);
+
+        Assert.False(ok);
+        Assert.Contains("Сохранённых сессий", message);
+    }
+
+    [Fact]
+    public async Task GetStatusAsync_ReadsQueuedJobAndCompletedStatus()
+    {
+        WriteSession(
+            "session_20261226-100000",
+            (111UL, "Alice", "Алиса", "111.wav"));
+        var service = CreateService();
+        var (ok, message) = await service.StartAsync("111", "curlyfox", 10, 1UL);
+        Assert.True(ok, message);
+        var jobId = Path.GetFileNameWithoutExtension(Assert.Single(ReadJobFiles()));
+
+        var (queuedOk, queuedMessage) = await service.GetStatusAsync(jobId);
+
+        Assert.True(queuedOk);
+        Assert.Contains("в очереди", queuedMessage);
+
+        var statusDir = Path.Combine(TrainingPath, "status");
+        Directory.CreateDirectory(statusDir);
+        await File.WriteAllTextAsync(
+            Path.Combine(statusDir, jobId + ".json"),
+            JsonSerializer.Serialize(new
+            {
+                id = jobId,
+                voiceId = "curlyfox",
+                state = "completed",
+                message = "Голос обучен",
+                progress = 1.0,
+                modelFile = "ru_RU-curlyfox-medium.onnx",
+                updatedAt = DateTimeOffset.UtcNow
+            }));
+
+        var (statusOk, statusMessage) = await service.GetStatusAsync(jobId);
+        var (byVoiceOk, byVoiceMessage) = await service.GetStatusAsync("curlyfox");
+        var (missingOk, _) = await service.GetStatusAsync("missing-voice");
+
+        Assert.True(statusOk);
+        Assert.Contains("готово", statusMessage);
+        Assert.Contains("100%", statusMessage);
+        Assert.Contains("ru_RU-curlyfox-medium.onnx", statusMessage);
+        Assert.True(byVoiceOk);
+        Assert.Equal(statusMessage, byVoiceMessage);
+        Assert.False(missingOk);
+    }
+
+    [Fact]
+    public async Task GetStatusAsync_FailedStatusIncludesLogTail()
+    {
+        var service = CreateService();
+        var statusDir = Path.Combine(TrainingPath, "status");
+        Directory.CreateDirectory(statusDir);
+        await File.WriteAllTextAsync(
+            Path.Combine(statusDir, "job-1.json"),
+            JsonSerializer.Serialize(new
+            {
+                id = "job-1",
+                voiceId = "broken",
+                state = "failed",
+                message = "Ошибка обучения",
+                error = "boom",
+                logTail = "Traceback: boom",
+                updatedAt = DateTimeOffset.UtcNow
+            }));
+
+        var (ok, message) = await service.GetStatusAsync("job-1");
+
+        Assert.True(ok);
+        Assert.Contains("ошибка", message);
+        Assert.Contains("Traceback: boom", message);
+    }
+}

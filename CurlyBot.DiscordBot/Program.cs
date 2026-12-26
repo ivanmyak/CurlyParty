@@ -90,6 +90,7 @@ internal class Program
                 services.AddSingleton<IVoiceTemplate, VoiceTemplateService>();
                 services.AddSingleton<DiscordBacklogService>();
                 services.AddSingleton<VoiceRecordingService>();
+                services.AddSingleton<VoiceTrainingService>();
             })
             .Build();
 

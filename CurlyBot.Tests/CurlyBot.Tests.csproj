@@ -24,6 +24,7 @@
   <ItemGroup>
     <ProjectReference Include="..\CurlyBot.Contracts\CurlyBot.Contracts.csproj" />
     <ProjectReference Include="..\CurlyBot.SpeechService\CurlyBot.SpeechService.csproj" />
+    <ProjectReference Include="..\CurlyBot.DiscordBot\CurlyBot.DiscordBot.csproj" />
     <ProjectReference Include="..\CurlyBot.IdentityService\CurlyBot.IdentityService.csproj" />
     <ProjectReference Include="..\CurlyBot.Messaging\CurlyBot.Messaging.csproj" />
     <ProjectReference Include="..\CurlyBot.TelegramBot\CurlyBot.TelegramBot.csproj" />
