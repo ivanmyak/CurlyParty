@@ -1,3 +1,4 @@
+using System.Text;
 using System.Text.Json;
 using CurlyBot.Contracts.Messaging;
 using RabbitMQ.Client.Events;
@@ -110,11 +111,70 @@ public sealed class RabbitMqConsumerService<TEvent> : BackgroundService
             }
             catch (Exception ex)
             {
+                var retryCount = ReadRetryCount(args.BasicProperties.Headers);
+                if (cancellationToken.IsCancellationRequested)
+                {
+                    try
+                    {
+                        await channel.BasicNackAsync(
+                            deliveryTag: args.DeliveryTag,
+                            multiple: false,
+                            requeue: true,
+                            cancellationToken: CancellationToken.None);
+                    }
+                    catch (Exception nackEx)
+                    {
+                        _logger.LogDebug(nackEx, "Не удалось вернуть сообщение в очередь при остановке");
+                    }
+
+                    return;
+                }
+
+                if (retryCount < _options.MaxRetries)
+                {
+                    try
+                    {
+                        var retryProperties = new BasicProperties(args.BasicProperties)
+                        {
+                            Persistent = true,
+                            Headers = BuildRetryHeaders(args.BasicProperties.Headers, retryCount + 1)
+                        };
+
+                        await channel.BasicPublishAsync(
+                            exchange: string.Empty,
+                            routingKey: RetryQueueName,
+                            mandatory: false,
+                            basicProperties: retryProperties,
+                            body: args.Body,
+                            cancellationToken: cancellationToken);
+                        await channel.BasicAckAsync(args.DeliveryTag, multiple: false, cancellationToken);
+
+                        _logger.LogWarning(
+                            ex,
+                            "Ошибка обработки {EventType} из очереди {Queue}. Повтор {Attempt}/{MaxRetries} через {Delay} сек.",
+                            typeof(TEvent).Name,
+                            _queueName,
+                            retryCount + 1,
+                            _options.MaxRetries,
+                            Math.Max(1, _options.RetryDelaySeconds));
+                        return;
+                    }
+                    catch (Exception retryEx)
+                    {
+                        _logger.LogWarning(
+                            retryEx,
+                            "Не удалось отложить повтор {EventType} из очереди {Queue}, отправляем в DLQ",
+                            typeof(TEvent).Name,
+                            _queueName);
+                    }
+                }
+
                 _logger.LogError(
                     ex,
-                    "Ошибка обработки {EventType} из очереди {Queue}. Сообщение будет отправлено в DLQ.",
+                    "Ошибка обработки {EventType} из очереди {Queue} после {Attempts} попыток. Сообщение будет отправлено в DLQ.",
                     typeof(TEvent).Name,
-                    _queueName);
+                    _queueName,
+                    retryCount + 1);
 
                 try
                 {
@@ -211,5 +271,57 @@ public sealed class RabbitMqConsumerService<TEvent> : BackgroundService
             arguments: null,
             noWait: false,
             cancellationToken: cancellationToken);
+
+        if (_options.MaxRetries > 0)
+        {
+            var retryArguments = new Dictionary<string, object?>
+            {
+                ["x-message-ttl"] = Math.Max(1, _options.RetryDelaySeconds) * 1000,
+                ["x-dead-letter-exchange"] = _options.Exchange,
+                ["x-dead-letter-routing-key"] = _routingKey
+            };
+
+            await channel.QueueDeclareAsync(
+                RetryQueueName,
+                durable: true,
+                exclusive: false,
+                autoDelete: false,
+                arguments: retryArguments,
+                passive: false,
+                noWait: false,
+                cancellationToken: cancellationToken);
+        }
+    }
+
+    private const string RetryCountHeader = "x-retry-count";
+
+    private string RetryQueueName => _queueName + ".retry";
+
+    private static int ReadRetryCount(IDictionary<string, object?>? headers)
+    {
+        if (headers is null || !headers.TryGetValue(RetryCountHeader, out var value))
+            return 0;
+
+        return value switch
+        {
+            int count => count,
+            long count => (int)count,
+            short count => count,
+            byte count => count,
+            byte[] bytes when int.TryParse(Encoding.UTF8.GetString(bytes), out var parsed) => parsed,
+            string text when int.TryParse(text, out var parsed) => parsed,
+            _ => 0
+        };
+    }
+
+    private static Dictionary<string, object?> BuildRetryHeaders(
+        IDictionary<string, object?>? headers,
+        int retryCount)
+    {
+        var result = headers is null
+            ? new Dictionary<string, object?>()
+            : new Dictionary<string, object?>(headers);
+        result[RetryCountHeader] = retryCount;
+        return result;
     }
 }

@@ -183,6 +183,7 @@ Host=postgresdb;Port=5432;Database=curlypartydb;Username=curlyparty;Password=cur
 | `CURLYPARTY_DB_NAME`, `CURLYPARTY_DB_USER`, `CURLYPARTY_DB_PASSWORD` | База, роль и пароль внешней БД (по умолчанию `curlypartydb`, `curlyparty`, `curlyparty_dev`) |
 | `RabbitMq__Host`, `RabbitMq__Port` | Подключение к RabbitMQ |
 | `RabbitMq__UserName`, `RabbitMq__Password` | Учётные данные RabbitMQ |
+| `RabbitMq__MaxRetries`, `RabbitMq__RetryDelaySeconds` | Число повторов обработки сообщения и задержка перед повтором (очередь `<queue>.retry`); после исчерпания сообщение уходит в DLQ |
 | `Speech__EngineUrl` | Адрес TTS-движка (в compose — `http://tts:5000`) |
 | `Speech__OutputPath` | Каталог кэша озвучки (в compose — `/data/tts`) |
 | `TTS_DEFAULT_VOICE` | Голос по умолчанию в TTS-движке (по умолчанию `ru_RU-denis-medium.onnx`) |

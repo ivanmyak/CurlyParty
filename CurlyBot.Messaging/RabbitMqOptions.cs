@@ -1,4 +1,4 @@
-using CurlyBot.Contracts.Messaging;
+﻿using CurlyBot.Contracts.Messaging;
 
 namespace CurlyBot.Messaging;
 
@@ -31,4 +31,10 @@ public sealed class RabbitMqOptions
 
     /// <summary>Задержка перед повторным подключением consumer'а при сбое, в секундах.</summary>
     public int ReconnectDelaySeconds { get; set; } = 5;
+
+    /// <summary>Сколько раз повторять обработку сообщения перед отправкой в DLQ.</summary>
+    public int MaxRetries { get; set; } = 3;
+
+    /// <summary>Задержка перед повтором обработки сообщения, в секундах.</summary>
+    public int RetryDelaySeconds { get; set; } = 5;
 }

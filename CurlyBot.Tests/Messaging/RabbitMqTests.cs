@@ -108,6 +108,7 @@ public sealed class RabbitMqTests(RabbitMqFixture fixture)
     public async Task Consumer_RoutesFailedMessageToDeadLetterQueue()
     {
         var options = fixture.CreateOptions();
+        options.MaxRetries = 0;
         await using var connection = new RabbitMqConnection(
             Options.Create(options),
             NullLogger<RabbitMqConnection>.Instance);
@@ -144,6 +145,121 @@ public sealed class RabbitMqTests(RabbitMqFixture fixture)
 
             var dead = await GetMessageAsync(channel, RabbitTopology.DeadLetterQueue, TimeSpan.FromSeconds(15));
             Assert.NotNull(dead);
+            var actual = JsonSerializer.Deserialize<TestIntegrationEvent>(dead.Body.Span, JsonOptions);
+            Assert.Equal(expected, actual);
+        }
+        finally
+        {
+            await consumer.StopAsync(CancellationToken.None);
+            consumer.Dispose();
+        }
+    }
+
+    [Fact]
+    public async Task Consumer_RetriesFailedMessageAndSucceeds()
+    {
+        var options = fixture.CreateOptions();
+        options.MaxRetries = 2;
+        options.RetryDelaySeconds = 1;
+        await using var connection = new RabbitMqConnection(
+            Options.Create(options),
+            NullLogger<RabbitMqConnection>.Instance);
+
+        var routingKey = "test.retry.ok." + Guid.NewGuid().ToString("N");
+        var queue = "curlybot.tests.retry.ok." + Guid.NewGuid().ToString("N");
+        var handler = new FlakyHandler(failuresBeforeSuccess: 1);
+        var services = new ServiceCollection();
+        services.AddSingleton<IIntegrationEventHandler<TestIntegrationEvent>>(handler);
+        await using var provider = services.BuildServiceProvider();
+
+        var consumer = new RabbitMqConsumerService<TestIntegrationEvent>(
+            connection,
+            provider.GetRequiredService<IServiceScopeFactory>(),
+            Options.Create(options),
+            NullLogger<RabbitMqConsumerService<TestIntegrationEvent>>.Instance,
+            queue,
+            routingKey);
+
+        await consumer.StartAsync(CancellationToken.None);
+        try
+        {
+            await WaitForQueueAsync(connection, queue, TimeSpan.FromSeconds(15));
+            await WaitForQueueAsync(connection, RabbitTopology.DeadLetterQueue, TimeSpan.FromSeconds(15));
+            await using var channel = await connection.CreateChannelAsync();
+            await channel.QueuePurgeAsync(RabbitTopology.DeadLetterQueue);
+
+            var publisher = new RabbitMqEventPublisher(
+                connection,
+                Options.Create(options),
+                NullLogger<RabbitMqEventPublisher>.Instance);
+            var expected = new TestIntegrationEvent(Guid.NewGuid(), "повтор");
+            await publisher.PublishAsync(routingKey, expected);
+
+            var actual = await handler.Succeeded.WaitAsync(TimeSpan.FromSeconds(15));
+            Assert.Equal(expected, actual);
+            Assert.Equal(2, handler.Attempts);
+
+            var dead = await GetMessageAsync(channel, RabbitTopology.DeadLetterQueue, TimeSpan.FromSeconds(1));
+            Assert.Null(dead);
+        }
+        finally
+        {
+            await consumer.StopAsync(CancellationToken.None);
+            consumer.Dispose();
+        }
+    }
+
+    [Fact]
+    public async Task Consumer_ExhaustsRetriesThenDeadLetters()
+    {
+        var options = fixture.CreateOptions();
+        options.MaxRetries = 2;
+        options.RetryDelaySeconds = 1;
+        await using var connection = new RabbitMqConnection(
+            Options.Create(options),
+            NullLogger<RabbitMqConnection>.Instance);
+
+        var routingKey = "test.retry.dlq." + Guid.NewGuid().ToString("N");
+        var queue = "curlybot.tests.retry.dlq." + Guid.NewGuid().ToString("N");
+        var services = new ServiceCollection();
+        services.AddSingleton<IIntegrationEventHandler<TestIntegrationEvent>, FailingHandler>();
+        await using var provider = services.BuildServiceProvider();
+
+        var consumer = new RabbitMqConsumerService<TestIntegrationEvent>(
+            connection,
+            provider.GetRequiredService<IServiceScopeFactory>(),
+            Options.Create(options),
+            NullLogger<RabbitMqConsumerService<TestIntegrationEvent>>.Instance,
+            queue,
+            routingKey);
+
+        await consumer.StartAsync(CancellationToken.None);
+        try
+        {
+            await WaitForQueueAsync(connection, queue, TimeSpan.FromSeconds(15));
+            await WaitForQueueAsync(connection, RabbitTopology.DeadLetterQueue, TimeSpan.FromSeconds(15));
+            await using var channel = await connection.CreateChannelAsync();
+            await channel.QueuePurgeAsync(RabbitTopology.DeadLetterQueue);
+
+            var publisher = new RabbitMqEventPublisher(
+                connection,
+                Options.Create(options),
+                NullLogger<RabbitMqEventPublisher>.Instance);
+            var expected = new TestIntegrationEvent(Guid.NewGuid(), "после повторов");
+            await publisher.PublishAsync(routingKey, expected);
+
+            var dead = await GetMessageAsync(channel, RabbitTopology.DeadLetterQueue, TimeSpan.FromSeconds(20));
+            Assert.NotNull(dead);
+            var retryHeader = dead.BasicProperties.Headers?["x-retry-count"];
+            var retryCount = retryHeader switch
+            {
+                int value => value,
+                long value => (int)value,
+                byte[] bytes => int.Parse(Encoding.UTF8.GetString(bytes)),
+                string text => int.Parse(text),
+                _ => int.TryParse(Convert.ToString(retryHeader), out var parsed) ? parsed : -1
+            };
+            Assert.Equal(2, retryCount);
             var actual = JsonSerializer.Deserialize<TestIntegrationEvent>(dead.Body.Span, JsonOptions);
             Assert.Equal(expected, actual);
         }
@@ -221,5 +337,26 @@ public sealed class RabbitMqTests(RabbitMqFixture fixture)
     {
         public Task HandleAsync(TestIntegrationEvent integrationEvent, CancellationToken cancellationToken)
             => throw new InvalidOperationException("Тестовая ошибка обработчика");
+    }
+
+    private sealed class FlakyHandler(int failuresBeforeSuccess) : IIntegrationEventHandler<TestIntegrationEvent>
+    {
+        private int _attempts;
+        private readonly TaskCompletionSource<TestIntegrationEvent> _succeeded =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public int Attempts => Volatile.Read(ref _attempts);
+
+        public Task<TestIntegrationEvent> Succeeded => _succeeded.Task;
+
+        public Task HandleAsync(TestIntegrationEvent integrationEvent, CancellationToken cancellationToken)
+        {
+            var attempt = Interlocked.Increment(ref _attempts);
+            if (attempt <= failuresBeforeSuccess)
+                throw new InvalidOperationException("Временная ошибка обработчика");
+
+            _succeeded.TrySetResult(integrationEvent);
+            return Task.CompletedTask;
+        }
     }
 }
