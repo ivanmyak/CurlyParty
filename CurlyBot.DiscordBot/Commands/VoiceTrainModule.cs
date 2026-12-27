@@ -14,16 +14,19 @@ public class VoiceTrainModule(
     VoiceTrainingService training) : InteractionModuleBase<SocketInteractionContext>
 {
     /// <summary>Ставит задание обучения нового голоса.</summary>
-    /// <param name="user">ID, упоминание или имя записанного пользователя.</param>
-    /// <param name="voice">Идентификатор нового голоса (латиница); пустой — из имени пользователя.</param>
+    /// <param name="user">Чьи записи использовать: Discord ID, упоминание или имя из записанных сессий.</param>
+    /// <param name="voiceName">
+    ///     Имя готовой модели голоса (латиница) — под ним модель появится в <c>/talk</c>;
+    ///     пустое — выводится из имени пользователя.
+    /// </param>
     /// <param name="epochs">Количество эпох обучения; пустое — по умолчанию.</param>
     /// <returns>Задача ответа на команду.</returns>
     [SlashCommand("voice-train", "Обучить новый голос по записям участника (администратор)")]
     public async Task VoiceTrainAsync(
-        [Summary("user", "Пользователь: Discord ID, упоминание или имя из записанных сессий")]
+        [Summary("user", "Чьи записи взять: ID, упоминание или имя из записанных сессий")]
         string user,
-        [Summary("voice", "Идентификатор голоса (латиница, например curlyfox)")]
-        string? voice = null,
+        [Summary("voice_name", "Имя готовой модели для /talk (латиница, например varvara)")]
+        string? voiceName = null,
         [Summary("epochs", "Эпох обучения (по умолчанию из настроек)")]
         int? epochs = null)
     {
@@ -40,7 +43,7 @@ public class VoiceTrainModule(
         }
 
         await DeferAsync(ephemeral: true);
-        var (_, message) = await training.StartAsync(user, voice, epochs, caller.Id);
+        var (_, message) = await training.StartAsync(user, voiceName, epochs, caller.Id);
         await FollowupAsync(message, ephemeral: true);
     }
 

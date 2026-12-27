@@ -112,6 +112,7 @@ public sealed class VoiceTrainingServiceTests : IDisposable
 
         Assert.True(ok, message);
         Assert.Contains("ru_RU-newvoice-medium.onnx", message);
+        Assert.Contains("использованы все найденные сессии: 2", message);
         var jobFile = Assert.Single(ReadJobFiles());
         using var document = JsonDocument.Parse(await File.ReadAllTextAsync(jobFile));
         var root = document.RootElement;
@@ -184,7 +185,7 @@ public sealed class VoiceTrainingServiceTests : IDisposable
 
         Assert.Contains("Укажите пользователя",
             (await service.StartAsync("  ", null, null, 1UL)).Message);
-        Assert.Contains("Идентификатор голоса",
+        Assert.Contains("Имя голоса (voice_name)",
             (await service.StartAsync("111", "Плохой голос", null, 1UL)).Message);
         Assert.Contains("от 1 до 500",
             (await service.StartAsync("111", "voice", 0, 1UL)).Message);

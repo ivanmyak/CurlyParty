@@ -57,14 +57,17 @@ public sealed class VoiceTrainingService
 
     /// <summary>Создаёт файл задания для сервиса voice-trainer.</summary>
     /// <param name="userQuery">ID, упоминание или имя пользователя из сохранённых записей.</param>
-    /// <param name="voice">Идентификатор нового голоса; пустой — выводится из имени пользователя.</param>
+    /// <param name="voiceName">
+    ///     Имя готовой модели голоса (под ним она появится в <c>/talk</c>);
+    ///     пустое — выводится из имени пользователя.
+    /// </param>
     /// <param name="epochs">Количество эпох обучения; пустое — значение по умолчанию.</param>
     /// <param name="requestedBy">ID администратора, запросившего обучение.</param>
     /// <param name="cancellationToken">Токен отмены.</param>
     /// <returns>Признак успеха и сообщение для пользователя.</returns>
     public async Task<(bool Ok, string Message)> StartAsync(
         string userQuery,
-        string? voice,
+        string? voiceName,
         int? epochs,
         ulong requestedBy,
         CancellationToken cancellationToken = default)
@@ -98,13 +101,13 @@ public sealed class VoiceTrainingService
         if (usedEpochs < 1 || usedEpochs > _maxEpochs)
             return (false, $"Количество эпох должно быть от 1 до {_maxEpochs}.");
 
-        var voiceId = string.IsNullOrWhiteSpace(voice)
+        var voiceId = string.IsNullOrWhiteSpace(voiceName)
             ? DeriveVoiceId(selectedUser)
-            : voice.Trim().ToLowerInvariant();
+            : voiceName.Trim().ToLowerInvariant();
         if (!Regex.IsMatch(voiceId, "^[a-z0-9][a-z0-9_-]{1,31}$"))
         {
             return (false,
-                "Идентификатор голоса: латинские буквы, цифры, «_» и «-», от 2 до 32 символов, начинается с буквы или цифры.");
+                "Имя голоса (voice_name): латинские буквы, цифры, «_» и «-», от 2 до 32 символов, начинается с буквы или цифры.");
         }
 
         var jobId = CreateJobId(voiceId);
@@ -146,12 +149,14 @@ public sealed class VoiceTrainingService
             usedEpochs);
 
         return (true,
-            $"Задание обучения поставлено в очередь: `{jobId}`. Голос «{voiceId}», пользователь " +
-            $"{selectedUser.DisplayName} ({selectedUser.UserId}), записей: {matchedSessions.Count}, эпох: {usedEpochs}.\n" +
+            $"Задание обучения поставлено в очередь: `{jobId}`.\n" +
+            $"Обучаем модель голоса «{voiceId}» по записям пользователя " +
+            $"{selectedUser.DisplayName} ({selectedUser.UserId}); использованы все найденные сессии: " +
+            $"{matchedSessions.Count}, эпох: {usedEpochs}.\n" +
+            $"`voice_name` — это имя готовой модели: после обучения она появится в `/talk` как `{voiceId}` " +
+            $"(файл `ru_RU-{voiceId}-medium.onnx`).\n" +
             $"Проверить статус: `/voice-train-status job` с аргументом `{jobId}`. " +
-            "Нужен запущенный сервис voice-trainer (`scripts\\compose-up.ps1 -WithTraining`). " +
-            $"Когда статус станет «готово», голос появится в списке `/talk` как `{voiceId}` " +
-            $"(файл `ru_RU-{voiceId}-medium.onnx`).");
+            "Нужен запущенный сервис voice-trainer (`scripts\\compose-up.ps1 -WithTraining`).");
     }
 
     /// <summary>Возвращает статус задания обучения по его ID или идентификатору голоса.</summary>

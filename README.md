@@ -235,10 +235,13 @@ Host=postgresdb;Port=5432;Database=curlypartydb;Username=curlyparty;Password=cur
   каналу и пишет каждого участника в отдельный WAV в `Data/voice-samples/session_*`
   вместе с `session.json`. Запись автоматически останавливается через
   `VoiceTraining__MaxRecordingMinutes` минут (по умолчанию 60).
-- `/voice-train <user> [voice] [epochs]` — поставить задание на обучение нового
-  голоса Piper по записям участника (только администратору). `user` — Discord ID,
-  упоминание или имя из сохранённых сессий; `voice` — латинский идентификатор
-  (по умолчанию выводится из имени), `epochs` — число эпох. Задание кладётся в
+- `/voice-train <user> [voice_name] [epochs]` — поставить задание на обучение
+  нового голоса Piper по записям участника (только администратору). `user` — чьи
+  записи взять: Discord ID, упоминание или имя из сохранённых сессий; берутся
+  все найденные сессии этого пользователя. `voice_name` — имя готовой модели
+  (латинские буквы, цифры, `_`, `-`, 2–32 символа; по умолчанию выводится из
+  имени пользователя): именно так голос будет называться в `/talk` и в файле
+  `ru_RU-<voice_name>-medium.onnx`. `epochs` — число эпох. Задание кладётся в
   `Data/voice-training/jobs`, его забирает сервис `voice-trainer`.
 - `/voice-train-status <job>` — состояние задания (ID задания или идентификатор
   голоса): подготовка записей, распознавание речи, обучение, экспорт, готово,
@@ -273,10 +276,12 @@ TTS-движок — собственный контейнер `tts-engine` (`py
    (бота стоит подключить в голосовой канал на время записи).
 2. Запустить стек с профилем обучения: `scripts\compose-up.ps1 -WithTraining`
    (или `docker compose --profile training up -d --build`).
-3. Поставить задание: `/voice-train <user> [voice] [epochs]`; сервис
-   `voice-trainer` забирает его из `Data/voice-training/jobs`, режет записи по
-   паузам, распознаёт речь `faster-whisper`, обучает `piper_tts.train fit` и
-   экспортирует `ru_RU-<голос>-medium.onnx` + `.onnx.json` в `models/tts-models`.
+3. Поставить задание: `/voice-train <user> [voice_name] [epochs]`; сервис
+   `voice-trainer` забирает его из `Data/voice-training/jobs`, берёт записи
+   пользователя из всех сохранённых сессий, режет их по паузам, распознаёт речь
+   `faster-whisper`, обучает `piper_tts.train fit` и экспортирует
+   `ru_RU-<voice_name>-medium.onnx` + `.onnx.json` в `models/tts-models`
+   (`voice_name` — имя готовой модели, под которым она появится в `/talk`).
 4. Следить за прогрессом: `/voice-train-status <job>` (статусы пишутся в
    `Data/voice-training/status/*.json`). Модель считается готовой, когда статус
    `completed`/«готово» и в каталоге моделей есть оба файла; тогда голос сразу
