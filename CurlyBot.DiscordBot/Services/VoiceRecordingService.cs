@@ -107,7 +107,7 @@ public sealed class VoiceRecordingService : IAsyncDisposable
                 _logger);
 
             _session = session;
-            session.Start();
+            await session.StartAsync();
 
             _logger.LogInformation(
                 "[VOICERECORD] Запись запущена: канал {Channel}, инициатор {User}, каталог {Directory}",
@@ -213,6 +213,7 @@ public sealed class VoiceRecordingService : IAsyncDisposable
         private readonly DateTimeOffset _startedAt;
         private readonly ILogger _logger;
         private readonly CancellationTokenSource _cts = new();
+        private readonly SemaphoreSlim _attachGate = new(1, 1);
         private readonly object _sync = new();
         private readonly Dictionary<ulong, UserRecording> _users = new();
         private readonly List<Task> _tasks = new();
@@ -236,28 +237,45 @@ public sealed class VoiceRecordingService : IAsyncDisposable
 
         public CancellationToken StoppingToken => _cts.Token;
 
-        public void Start()
+        public async Task StartAsync()
         {
             _audioClient.StreamCreated += OnStreamCreated;
             _audioClient.StreamDestroyed += OnStreamDestroyed;
 
-            foreach (var pair in _audioClient.GetStreams())
-                AttachUser(pair.Key, pair.Value);
+            foreach (var pair in _audioClient.GetStreams().ToArray())
+                await AttachUserAsync(pair.Key, pair.Value);
         }
 
         private Task OnStreamCreated(ulong userId, AudioInStream stream)
-        {
-            AttachUser(userId, stream);
-            return Task.CompletedTask;
-        }
+            => AttachUserAsync(userId, stream);
 
-        private Task OnStreamDestroyed(ulong userId)
+        private async Task OnStreamDestroyed(ulong userId)
         {
             _logger.LogDebug("[VOICERECORD] Поток пользователя {UserId} закрыт", userId);
-            return Task.CompletedTask;
+
+            await _attachGate.WaitAsync();
+            try
+            {
+                CaptureHandle? capture = null;
+                lock (_sync)
+                {
+                    if (_users.TryGetValue(userId, out var recording))
+                    {
+                        capture = recording.Capture;
+                        recording.Capture = null;
+                    }
+                }
+
+                if (capture is not null)
+                    await StopCaptureAsync(capture);
+            }
+            finally
+            {
+                _attachGate.Release();
+            }
         }
 
-        private void AttachUser(ulong userId, AudioInStream stream)
+        private async Task AttachUserAsync(ulong userId, AudioInStream stream)
         {
             if (_cts.IsCancellationRequested)
                 return;
@@ -272,23 +290,105 @@ public sealed class VoiceRecordingService : IAsyncDisposable
                 return;
             }
 
-            lock (_sync)
+            await _attachGate.WaitAsync();
+            try
             {
-                if (_users.ContainsKey(userId))
+                if (_cts.IsCancellationRequested)
                     return;
 
-                var filePath = Path.Combine(_directory, $"{userId}.wav");
-                var recording = new UserRecording(userId, member.Username, member.DisplayName, filePath);
-                _users[userId] = recording;
+                // Поток мог быть уже пересоздан (DAVE-транзиция или смена
+                // участников) между событием и получением блокировки.
+                if (!_audioClient.GetStreams().TryGetValue(userId, out var currentStream) ||
+                    !ReferenceEquals(currentStream, stream))
+                {
+                    return;
+                }
 
-                var task = Task.Run(() => CaptureAsync(recording, stream, _cts.Token));
-                _tasks.Add(task);
+                UserRecording? recording;
+                lock (_sync)
+                    _users.TryGetValue(userId, out recording);
+
+                var isNew = recording is null;
+                if (recording is null)
+                {
+                    try
+                    {
+                        recording = new UserRecording(
+                            userId,
+                            member.Username,
+                            member.DisplayName,
+                            Path.Combine(_directory, $"{userId}.wav"));
+                    }
+                    catch (Exception ex)
+                    {
+                        _logger.LogWarning(
+                            ex,
+                            "[VOICERECORD] Не удалось создать файл записи для {User} ({UserId})",
+                            member.Username,
+                            userId);
+                        return;
+                    }
+
+                    lock (_sync)
+                        _users[userId] = recording;
+                }
+
+                // Discord.Net пересоздаёт входящие потоки при DAVE-транзициях и
+                // изменении состава канала: переключаем захват на новый поток,
+                // сохраняя уже записанный WAV пользователя.
+                CaptureHandle? previous;
+                lock (_sync)
+                {
+                    previous = recording.Capture;
+                    recording.Capture = null;
+                }
+
+                if (previous is not null)
+                {
+                    await StopCaptureAsync(previous);
+                    _logger.LogInformation(
+                        "[VOICERECORD] Поток пользователя {User} ({UserId}) пересоздан — продолжаем запись",
+                        member.Username,
+                        userId);
+                }
+
+                var captureCts = CancellationTokenSource.CreateLinkedTokenSource(_cts.Token);
+                var task = Task.Run(() => CaptureAsync(recording, stream, captureCts.Token));
+                var handle = new CaptureHandle(captureCts, task);
+
+                lock (_sync)
+                {
+                    recording.Capture = handle;
+                    _tasks.Add(task);
+                }
+
+                if (isNew)
+                {
+                    _logger.LogInformation(
+                        "[VOICERECORD] Начата запись пользователя {User} ({UserId})",
+                        member.Username,
+                        userId);
+                }
+            }
+            finally
+            {
+                _attachGate.Release();
+            }
+        }
+
+        private static async Task StopCaptureAsync(CaptureHandle capture)
+        {
+            capture.Cts.Cancel();
+            try
+            {
+                await capture.Task;
+            }
+            catch
+            {
+                // ошибки захвата уже залогированы
             }
 
-            _logger.LogInformation(
-                "[VOICERECORD] Начата запись пользователя {User} ({UserId})",
-                member.Username,
-                userId);
+            capture.Cts.Dispose();
         }
 
         private async Task CaptureAsync(UserRecording recording, AudioInStream stream, CancellationToken token)
@@ -297,8 +397,6 @@ public sealed class VoiceRecordingService : IAsyncDisposable
             {
                 // Discord.Net отдаёт из AudioInStream уже расшифрованный и
                 // декодированный PCM: 48 кГц, 2 канала, 16 бит.
-                using var writer = new PcmWavWriter(recording.FilePath);
-
                 while (!token.IsCancellationRequested)
                 {
                     if (stream.AvailableFrames == 0)
@@ -320,8 +418,7 @@ public sealed class VoiceRecordingService : IAsyncDisposable
                             frame.Payload.Length);
                     }
 
-                    writer.Write(frame.Payload, 0, frame.Payload.Length);
-                    recording.AddAudioBytes(frame.Payload.Length);
+                    recording.WritePayload(frame.Payload);
                 }
             }
             catch (OperationCanceledException)
@@ -343,22 +440,40 @@ public sealed class VoiceRecordingService : IAsyncDisposable
                 return (0, TimeSpan.Zero);
 
             _stopped = true;
-            _cts.Cancel();
-
             _audioClient.StreamCreated -= OnStreamCreated;
             _audioClient.StreamDestroyed -= OnStreamDestroyed;
+            _cts.Cancel();
 
-            Task[] tasks;
-            lock (_sync)
-                tasks = _tasks.ToArray();
-
+            await _attachGate.WaitAsync();
             try
             {
-                await Task.WhenAll(tasks);
+                Task[] tasks;
+                lock (_sync)
+                    tasks = _tasks.ToArray();
+
+                try
+                {
+                    await Task.WhenAll(tasks);
+                }
+                catch
+                {
+                    // задачи уже логируют свои ошибки
+                }
+
+                List<UserRecording> recordings;
+                lock (_sync)
+                    recordings = _users.Values.ToList();
+
+                foreach (var recording in recordings)
+                {
+                    recording.Capture?.Cts.Dispose();
+                    recording.Capture = null;
+                    recording.DisposeWriter();
+                }
             }
-            catch
+            finally
             {
-                // задачи уже логируют свои ошибки
+                _attachGate.Release();
             }
 
             try
@@ -398,7 +513,7 @@ public sealed class VoiceRecordingService : IAsyncDisposable
                         recording.Username,
                         recording.DisplayName,
                         Path.GetFileName(recording.FilePath),
-                        recording.AudioBytes));
+                        bytes));
                 }
             }
 
@@ -435,21 +550,41 @@ public sealed class VoiceRecordingService : IAsyncDisposable
         }
     }
 
-    private sealed class UserRecording(ulong userId, string username, string displayName, string filePath)
+    private sealed class CaptureHandle(CancellationTokenSource cts, Task task)
     {
+        public CancellationTokenSource Cts { get; } = cts;
+        public Task Task { get; } = task;
+    }
+
+    private sealed class UserRecording
+    {
+        private readonly PcmWavWriter _writer;
         private long _audioBytes;
 
-        public ulong UserId { get; } = userId;
-        public string Username { get; } = username;
-        public string DisplayName { get; } = displayName;
-        public string FilePath { get; } = filePath;
-
-        public long AudioBytes
+        public UserRecording(ulong userId, string username, string displayName, string filePath)
         {
-            get => Interlocked.Read(ref _audioBytes);
+            UserId = userId;
+            Username = username;
+            DisplayName = displayName;
+            FilePath = filePath;
+            _writer = new PcmWavWriter(filePath);
         }
 
-        public void AddAudioBytes(int count) => Interlocked.Add(ref _audioBytes, count);
+        public ulong UserId { get; }
+        public string Username { get; }
+        public string DisplayName { get; }
+        public string FilePath { get; }
+        public CaptureHandle? Capture { get; set; }
+
+        public long AudioBytes => Interlocked.Read(ref _audioBytes);
+
+        public void WritePayload(byte[] payload)
+        {
+            _writer.Write(payload, 0, payload.Length);
+            Interlocked.Add(ref _audioBytes, payload.Length);
+        }
+
+        public void DisposeWriter() => _writer.Dispose();
     }
 
     private sealed record RecordedUser(
