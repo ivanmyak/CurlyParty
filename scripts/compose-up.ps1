@@ -149,7 +149,9 @@ function Invoke-Compose {
         [Parameter(Mandatory)][string[]]$ComposeArguments
     )
 
-    & docker @ComposeArguments
+    # Вывод docker направляем сразу в консоль, чтобы он не попадал в
+    # возвращаемое значение вместе с кодом выхода.
+    & docker @ComposeArguments | Out-Host
     return $LASTEXITCODE
 }
 
