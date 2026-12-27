@@ -85,6 +85,12 @@ def write_status(
         "error": error,
         "logTail": log_tail,
         "requestedBy": job.get("requestedBy"),
+        "userId": job.get("userId"),
+        "username": job.get("username"),
+        "displayName": job.get("displayName"),
+        "sessions": job.get("sessions") or [],
+        "epochs": job.get("epochs"),
+        "createdAt": job.get("createdAt"),
         "updatedAt": iso_now(),
     }
     atomic_write_json(STATUS_DIR / f"{job['id']}.json", payload)

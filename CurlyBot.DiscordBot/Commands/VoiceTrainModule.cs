@@ -71,4 +71,29 @@ public class VoiceTrainModule(
         var (_, message) = await training.GetStatusAsync(job);
         await FollowupAsync(message, ephemeral: true);
     }
+
+    /// <summary>
+    ///     Показывает все задания обучения и установленные кастомные голоса,
+    ///     помечая те, для владельцев которых записаны новые сессии.
+    /// </summary>
+    /// <returns>Задача ответа на команду.</returns>
+    [SlashCommand("voice-train-listjobs", "Показать задания обучения и кастомные голоса (администратор)")]
+    public async Task VoiceTrainListJobsAsync()
+    {
+        if (Context.User is not SocketGuildUser caller)
+        {
+            await RespondAsync("Команда доступна только на сервере.", ephemeral: true);
+            return;
+        }
+
+        if (!recording.IsAdmin(caller))
+        {
+            await RespondAsync("Команда доступна только администратору записи голоса.", ephemeral: true);
+            return;
+        }
+
+        await DeferAsync(ephemeral: true);
+        var (_, message) = await training.ListJobsAsync();
+        await FollowupAsync(message, ephemeral: true);
+    }
 }

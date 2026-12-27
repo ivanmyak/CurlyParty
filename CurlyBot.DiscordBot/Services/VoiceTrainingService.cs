@@ -1,6 +1,7 @@
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using CurlyBot.Contracts.Tts;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 
@@ -24,9 +25,16 @@ public sealed class VoiceTrainingService
         PropertyNameCaseInsensitive = true
     };
 
+    private const int DiscordMessageLimit = 1900;
+
+    private static readonly HashSet<string> BuiltInVoiceIds = new(
+        TtsVoices.All.Select(v => v.Id),
+        StringComparer.OrdinalIgnoreCase);
+
     private readonly string _samplesPath;
     private readonly string _jobsPath;
     private readonly string _statusPath;
+    private readonly string _modelsPath;
     private readonly int _defaultEpochs;
     private readonly int _maxEpochs;
     private readonly ILogger<VoiceTrainingService> _logger;
@@ -50,6 +58,11 @@ public sealed class VoiceTrainingService
             : training);
         _jobsPath = Path.Combine(trainingPath, "jobs");
         _statusPath = Path.Combine(trainingPath, "status");
+
+        var models = configuration["Tts:ModelsPath"];
+        _modelsPath = Path.GetFullPath(string.IsNullOrWhiteSpace(models)
+            ? Path.Combine("models", "tts-models")
+            : models);
 
         _defaultEpochs = configuration.GetValue<int?>("VoiceTraining:DefaultEpochs") ?? 50;
         _maxEpochs = configuration.GetValue<int?>("VoiceTraining:MaxEpochs") ?? 500;
@@ -173,27 +186,7 @@ public sealed class VoiceTrainingService
         if (key.Length == 0)
             return (false, "Укажите ID задания или идентификатор голоса.");
 
-        var statuses = new List<VoiceTrainingStatusDto>();
-        if (Directory.Exists(_statusPath))
-        {
-            foreach (var file in Directory.EnumerateFiles(_statusPath, "*.json"))
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                try
-                {
-                    var status = JsonSerializer.Deserialize<VoiceTrainingStatusDto>(
-                        await File.ReadAllTextAsync(file, cancellationToken),
-                        ReadJsonOptions);
-                    if (status is not null)
-                        statuses.Add(status);
-                }
-                catch (Exception ex)
-                {
-                    _logger.LogDebug(ex, "Не удалось прочитать статус обучения {File}", file);
-                }
-            }
-        }
-
+        var statuses = await ReadStatusesAsync(cancellationToken);
         var matchedStatus = statuses
             .Where(s => string.Equals(s.Id, key, StringComparison.OrdinalIgnoreCase) ||
                         string.Equals(s.VoiceId, key, StringComparison.OrdinalIgnoreCase))
@@ -203,47 +196,224 @@ public sealed class VoiceTrainingService
         if (matchedStatus is not null)
             return (true, FormatStatus(matchedStatus));
 
-        if (Directory.Exists(_jobsPath))
+        var jobs = await ReadJobsAsync(cancellationToken);
+        var matchedJob = jobs.FirstOrDefault(job =>
+            string.Equals(job.Id, key, StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(job.VoiceId, key, StringComparison.OrdinalIgnoreCase));
+        if (matchedJob is not null)
         {
-            foreach (var file in Directory.EnumerateFiles(_jobsPath, "*.json"))
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                try
-                {
-                    var job = JsonSerializer.Deserialize<VoiceTrainingJobDto>(
-                        await File.ReadAllTextAsync(file, cancellationToken),
-                        ReadJsonOptions);
-                    if (job is not null &&
-                        (string.Equals(job.Id, key, StringComparison.OrdinalIgnoreCase) ||
-                         string.Equals(job.VoiceId, key, StringComparison.OrdinalIgnoreCase)))
-                    {
-                        return (true,
-                            $"Задание {job.Id} (голос {job.VoiceId}) в очереди: ждёт сервис voice-trainer.");
-                    }
-                }
-                catch (Exception ex)
-                {
-                    _logger.LogDebug(ex, "Не удалось прочитать задание обучения {File}", file);
-                }
-            }
+            return (true,
+                $"Задание {matchedJob.Id} (голос {matchedJob.VoiceId}) в очереди: ждёт сервис voice-trainer.");
         }
 
         return (false, $"Задание обучения «{key}» не найдено.");
     }
 
+    /// <summary>
+    ///     Показывает все задания обучения (очередь, ход выполнения и последние
+    ///     результаты) и установленные обученные голоса. Для обученного голоса
+    ///     проверяет, появились ли у его владельца новые сессии записи, которых не
+    ///     было в последнем обучении, и помечает такой голос «можно обновить».
+    /// </summary>
+    /// <param name="cancellationToken">Токен отмены.</param>
+    /// <returns>Признак успеха и готовый текст списка для Discord.</returns>
+    public async Task<(bool Ok, string Message)> ListJobsAsync(
+        CancellationToken cancellationToken = default)
+    {
+        var jobs = await ReadJobsAsync(cancellationToken);
+        var statuses = await ReadStatusesAsync(cancellationToken);
+        var sessions = ReadSessions();
+
+        var latestStatuses = statuses
+            .Where(s => !string.IsNullOrWhiteSpace(s.Id))
+            .GroupBy(s => s.Id!, StringComparer.OrdinalIgnoreCase)
+            .Select(g => g.OrderByDescending(s => s.UpdatedAt ?? DateTimeOffset.MinValue).First())
+            .ToList();
+        var statusIds = latestStatuses
+            .Select(s => s.Id!)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var pendingJobs = jobs
+            .Where(j => !string.IsNullOrWhiteSpace(j.Id) && !statusIds.Contains(j.Id!))
+            .OrderBy(j => j.CreatedAt ?? DateTimeOffset.MaxValue)
+            .ToList();
+
+        var builder = new StringBuilder();
+        builder.AppendLine("**Задания обучения голосов**");
+
+        var activeStatuses = latestStatuses
+            .Where(s => IsActiveState(s.State))
+            .OrderByDescending(s => s.UpdatedAt ?? DateTimeOffset.MinValue)
+            .ToList();
+        var finishedStatuses = latestStatuses
+            .Where(s => !IsActiveState(s.State))
+            .OrderByDescending(s => s.UpdatedAt ?? DateTimeOffset.MinValue)
+            .ToList();
+
+        var jobLines = new List<string>();
+        jobLines.AddRange(activeStatuses.Select(s => FormatJobLine(s, null)));
+        jobLines.AddRange(pendingJobs.Select(j => FormatJobLine(null, j)));
+        jobLines.AddRange(finishedStatuses.Select(s => FormatJobLine(s, null)));
+
+        if (jobLines.Count == 0)
+        {
+            builder.AppendLine("Заданий пока нет.");
+        }
+        else
+        {
+            const int maxJobLines = 15;
+            foreach (var line in jobLines.Take(maxJobLines))
+                builder.AppendLine(line);
+            if (jobLines.Count > maxJobLines)
+                builder.AppendLine($"… и ещё {jobLines.Count - maxJobLines} заданий (не показаны).");
+        }
+
+        builder.AppendLine();
+        builder.AppendLine("**Кастомные голоса**");
+        var customVoices = new TtsVoiceCatalog(_modelsPath).GetVoices()
+            .Where(v => !BuiltInVoiceIds.Contains(v.Id))
+            .OrderBy(v => v.Id, StringComparer.Ordinal)
+            .ToList();
+        if (customVoices.Count == 0)
+        {
+            builder.AppendLine("Обученных голосов пока нет.");
+        }
+        else
+        {
+            foreach (var voice in customVoices)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                builder.AppendLine(FormatCustomVoiceLine(voice, latestStatuses, jobs, sessions));
+            }
+        }
+
+        var message = builder.ToString().TrimEnd();
+        if (message.Length > DiscordMessageLimit)
+        {
+            message = message[..(DiscordMessageLimit - 20)].TrimEnd() + "\n… список обрезан";
+        }
+
+        return (true, message);
+    }
+
+    private static string FormatJobLine(VoiceTrainingStatusDto? status, VoiceTrainingJobDto? job)
+    {
+        var id = status?.Id ?? job?.Id ?? "?";
+        var voiceId = status?.VoiceId ?? job?.VoiceId ?? "?";
+        if (status is null)
+        {
+            var queued = $"• `{id}` — голос `{voiceId}`: в очереди (ждёт voice-trainer)";
+            if (!string.IsNullOrWhiteSpace(job?.UserId))
+                queued += $", пользователь {job!.UserId}";
+            return queued;
+        }
+
+        var line = new StringBuilder($"• `{id}` — голос `{voiceId}`: {FormatState(status.State)}");
+        if (status.Progress is not null)
+            line.Append($" ({status.Progress.Value * 100:0}%)");
+        if (!string.IsNullOrWhiteSpace(status.Message))
+            line.Append($" — {Truncate(status.Message, 120)}");
+        if (!string.IsNullOrWhiteSpace(status.Error) &&
+            !string.Equals(status.State, "failed", StringComparison.OrdinalIgnoreCase))
+        {
+            line.Append($" — ошибка: {Truncate(status.Error, 120)}");
+        }
+
+        return line.ToString();
+    }
+
+    private static string FormatCustomVoiceLine(
+        TtsVoice voice,
+        IReadOnlyList<VoiceTrainingStatusDto> statuses,
+        IReadOnlyList<VoiceTrainingJobDto> jobs,
+        IReadOnlyList<RecordedSession> sessions)
+    {
+        var line = new StringBuilder($"• `{voice.Id}` (`{voice.ModelFile}`)");
+
+        var activeStatus = statuses
+            .Where(s => string.Equals(s.VoiceId, voice.Id, StringComparison.OrdinalIgnoreCase) &&
+                        IsActiveState(s.State))
+            .OrderByDescending(s => s.UpdatedAt ?? DateTimeOffset.MinValue)
+            .FirstOrDefault();
+        if (activeStatus is not null)
+        {
+            line.Append($" — обновляется: `{activeStatus.Id}` ({FormatState(activeStatus.State)})");
+            return line.ToString();
+        }
+
+        var activeJob = jobs
+            .Where(j => string.Equals(j.VoiceId, voice.Id, StringComparison.OrdinalIgnoreCase))
+            .OrderBy(j => j.CreatedAt ?? DateTimeOffset.MaxValue)
+            .FirstOrDefault();
+        if (activeJob is not null)
+        {
+            line.Append($" — обновляется: `{activeJob.Id}` (в очереди)");
+            return line.ToString();
+        }
+
+        var ownerStatus = statuses
+            .Where(s => string.Equals(s.VoiceId, voice.Id, StringComparison.OrdinalIgnoreCase) &&
+                        !string.IsNullOrWhiteSpace(s.UserId))
+            .OrderByDescending(s => s.UpdatedAt ?? DateTimeOffset.MinValue)
+            .FirstOrDefault();
+        if (ownerStatus?.UserId is null || !ulong.TryParse(ownerStatus.UserId, out var ownerId))
+        {
+            line.Append(" — владелец неизвестен (нет данных о пользователе в статусе обучения)");
+            return line.ToString();
+        }
+
+        var usedSessions = new HashSet<string>(
+            ownerStatus.Sessions ?? [],
+            StringComparer.OrdinalIgnoreCase);
+        var currentSessions = sessions
+            .Where(s => s.User.UserId == ownerId)
+            .Select(s => s.SessionName)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .OrderBy(s => s, StringComparer.Ordinal)
+            .ToList();
+        var newSessions = currentSessions
+            .Where(s => !usedSessions.Contains(s))
+            .ToList();
+
+        var ownerLabel = string.IsNullOrWhiteSpace(ownerStatus.DisplayName)
+            ? ownerId.ToString()
+            : $"{ownerStatus.DisplayName} ({ownerId})";
+        line.Append($" — владелец: {ownerLabel}");
+        if (newSessions.Count > 0)
+        {
+            var sample = string.Join(", ", newSessions.Take(3));
+            if (newSessions.Count > 3)
+                sample += $" и ещё {newSessions.Count - 3}";
+            line.Append($" — **можно обновить**: новых сессий {newSessions.Count} ({sample})");
+        }
+        else
+        {
+            line.Append($" — актуален (учтено сессий: {currentSessions.Count})");
+        }
+
+        return line.ToString();
+    }
+
+    private static bool IsActiveState(string? state) =>
+        state?.ToLowerInvariant() is "queued" or "preparing" or "transcribing" or "training" or "exporting";
+
+    private static string FormatState(string? state) => state?.ToLowerInvariant() switch
+    {
+        "queued" => "в очереди",
+        "preparing" => "подготовка записей",
+        "transcribing" => "распознавание речи",
+        "training" => "обучение",
+        "exporting" => "экспорт модели",
+        "completed" => "готово",
+        "failed" => "ошибка",
+        _ => state ?? "неизвестно"
+    };
+
+    private static string Truncate(string value, int maxLength) =>
+        value.Length <= maxLength ? value : value[..maxLength] + "…";
+
     private static string FormatStatus(VoiceTrainingStatusDto status)
     {
-        var stateText = status.State?.ToLowerInvariant() switch
-        {
-            "queued" => "в очереди",
-            "preparing" => "подготовка записей",
-            "transcribing" => "распознавание речи",
-            "training" => "обучение",
-            "exporting" => "экспорт модели",
-            "completed" => "готово",
-            "failed" => "ошибка",
-            _ => status.State ?? "неизвестно"
-        };
+        var stateText = FormatState(status.State);
 
         var builder = new StringBuilder();
         builder.Append($"Задание {status.Id} (голос {status.VoiceId}): {stateText}");
@@ -334,6 +504,58 @@ public sealed class VoiceTrainingService
 
         var trimmed = query.Trim();
         return trimmed.All(char.IsDigit) && trimmed.Length > 0 ? trimmed : null;
+    }
+
+    private async Task<List<VoiceTrainingStatusDto>> ReadStatusesAsync(CancellationToken cancellationToken)
+    {
+        var statuses = new List<VoiceTrainingStatusDto>();
+        if (!Directory.Exists(_statusPath))
+            return statuses;
+
+        foreach (var file in Directory.EnumerateFiles(_statusPath, "*.json"))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            try
+            {
+                var status = JsonSerializer.Deserialize<VoiceTrainingStatusDto>(
+                    await File.ReadAllTextAsync(file, cancellationToken),
+                    ReadJsonOptions);
+                if (status is not null)
+                    statuses.Add(status);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogDebug(ex, "Не удалось прочитать статус обучения {File}", file);
+            }
+        }
+
+        return statuses;
+    }
+
+    private async Task<List<VoiceTrainingJobDto>> ReadJobsAsync(CancellationToken cancellationToken)
+    {
+        var jobs = new List<VoiceTrainingJobDto>();
+        if (!Directory.Exists(_jobsPath))
+            return jobs;
+
+        foreach (var file in Directory.EnumerateFiles(_jobsPath, "*.json"))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            try
+            {
+                var job = JsonSerializer.Deserialize<VoiceTrainingJobDto>(
+                    await File.ReadAllTextAsync(file, cancellationToken),
+                    ReadJsonOptions);
+                if (job is not null)
+                    jobs.Add(job);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogDebug(ex, "Не удалось прочитать задание обучения {File}", file);
+            }
+        }
+
+        return jobs;
     }
 
     private List<RecordedSession> ReadSessions()
@@ -435,6 +657,13 @@ public sealed class VoiceTrainingService
         public string? ModelFile { get; set; }
         public string? Error { get; set; }
         public string? LogTail { get; set; }
+        public string? RequestedBy { get; set; }
+        public string? UserId { get; set; }
+        public string? Username { get; set; }
+        public string? DisplayName { get; set; }
+        public string[]? Sessions { get; set; }
+        public int? Epochs { get; set; }
+        public DateTimeOffset? CreatedAt { get; set; }
         public DateTimeOffset? UpdatedAt { get; set; }
     }
 
@@ -442,5 +671,11 @@ public sealed class VoiceTrainingService
     {
         public string? Id { get; set; }
         public string? VoiceId { get; set; }
+        public string? UserId { get; set; }
+        public string? Username { get; set; }
+        public string? DisplayName { get; set; }
+        public string[]? Sessions { get; set; }
+        public int? Epochs { get; set; }
+        public DateTimeOffset? CreatedAt { get; set; }
     }
 }

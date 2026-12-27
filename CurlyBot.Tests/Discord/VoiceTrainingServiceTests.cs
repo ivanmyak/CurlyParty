@@ -14,6 +14,8 @@ public sealed class VoiceTrainingServiceTests : IDisposable
 
     private string TrainingPath => Path.Combine(_root, "voice-training");
 
+    private string ModelsPath => Path.Combine(_root, "models");
+
     public void Dispose()
     {
         if (Directory.Exists(_root))
@@ -28,7 +30,8 @@ public sealed class VoiceTrainingServiceTests : IDisposable
                 ["VoiceTraining:SamplesPath"] = SamplesPath,
                 ["VoiceTraining:TrainingPath"] = TrainingPath,
                 ["VoiceTraining:DefaultEpochs"] = defaultEpochs.ToString(),
-                ["VoiceTraining:MaxEpochs"] = maxEpochs.ToString()
+                ["VoiceTraining:MaxEpochs"] = maxEpochs.ToString(),
+                ["Tts:ModelsPath"] = ModelsPath
             })
             .Build();
 
@@ -289,5 +292,116 @@ public sealed class VoiceTrainingServiceTests : IDisposable
         Assert.True(ok);
         Assert.Contains("ошибка", message);
         Assert.Contains("Traceback: boom", message);
+    }
+
+    [Fact]
+    public async Task ListJobsAsync_ShowsQueuedJobsAndCompletedStatuses()
+    {
+        WriteSession(
+            "session_20261226-100000",
+            (111UL, "Alice", "Алиса", "111.wav"));
+        var service = CreateService();
+        var (ok, message) = await service.StartAsync("111", "roma", 10, 1UL);
+        Assert.True(ok, message);
+        var jobId = Path.GetFileNameWithoutExtension(Assert.Single(ReadJobFiles()));
+
+        var statusDir = Path.Combine(TrainingPath, "status");
+        Directory.CreateDirectory(statusDir);
+        await File.WriteAllTextAsync(
+            Path.Combine(statusDir, "varvara-old.json"),
+            JsonSerializer.Serialize(new
+            {
+                id = "varvara-old",
+                voiceId = "varvara",
+                state = "completed",
+                message = "Голос обучен",
+                progress = 1.0,
+                updatedAt = DateTimeOffset.UtcNow.AddMinutes(-5)
+            }));
+
+        var (listOk, listMessage) = await service.ListJobsAsync();
+
+        Assert.True(listOk);
+        Assert.Contains(jobId, listMessage);
+        Assert.Contains("в очереди", listMessage);
+        Assert.Contains("varvara-old", listMessage);
+        Assert.Contains("готово", listMessage);
+    }
+
+    [Fact]
+    public async Task ListJobsAsync_MarksCustomVoiceCanUpdate_WhenNewSessionExists()
+    {
+        WriteSession(
+            "session_20261226-100000",
+            (111UL, "Alice", "Алиса", "111.wav"));
+        WriteSession(
+            "session_20261227-100000",
+            (111UL, "Alice", "Алиса", "111.wav"));
+        Directory.CreateDirectory(ModelsPath);
+        await File.WriteAllBytesAsync(
+            Path.Combine(ModelsPath, "ru_RU-varvara-medium.onnx"),
+            new byte[8]);
+        await File.WriteAllTextAsync(
+            Path.Combine(ModelsPath, "ru_RU-varvara-medium.onnx.json"),
+            "{}");
+
+        var statusDir = Path.Combine(TrainingPath, "status");
+        Directory.CreateDirectory(statusDir);
+        await File.WriteAllTextAsync(
+            Path.Combine(statusDir, "varvara-1.json"),
+            JsonSerializer.Serialize(new
+            {
+                id = "varvara-1",
+                voiceId = "varvara",
+                state = "completed",
+                userId = "111",
+                displayName = "Алиса",
+                sessions = new[] { "session_20261226-100000" },
+                updatedAt = DateTimeOffset.UtcNow.AddMinutes(-5)
+            }));
+
+        var service = CreateService();
+        var (_, message) = await service.ListJobsAsync();
+
+        Assert.Contains("`varvara`", message);
+        Assert.Contains("можно обновить", message);
+        Assert.Contains("новых сессий 1", message);
+        Assert.Contains("session_20261227-100000", message);
+    }
+
+    [Fact]
+    public async Task ListJobsAsync_MarksCustomVoiceUpToDate_WhenAllSessionsUsed()
+    {
+        WriteSession(
+            "session_20261226-100000",
+            (111UL, "Alice", "Алиса", "111.wav"));
+        Directory.CreateDirectory(ModelsPath);
+        await File.WriteAllBytesAsync(
+            Path.Combine(ModelsPath, "ru_RU-vanya-medium.onnx"),
+            new byte[8]);
+        await File.WriteAllTextAsync(
+            Path.Combine(ModelsPath, "ru_RU-vanya-medium.onnx.json"),
+            "{}");
+
+        var statusDir = Path.Combine(TrainingPath, "status");
+        Directory.CreateDirectory(statusDir);
+        await File.WriteAllTextAsync(
+            Path.Combine(statusDir, "vanya-1.json"),
+            JsonSerializer.Serialize(new
+            {
+                id = "vanya-1",
+                voiceId = "vanya",
+                state = "completed",
+                userId = "111",
+                sessions = new[] { "session_20261226-100000" },
+                updatedAt = DateTimeOffset.UtcNow.AddMinutes(-5)
+            }));
+
+        var service = CreateService();
+        var (_, message) = await service.ListJobsAsync();
+
+        Assert.Contains("`vanya`", message);
+        Assert.Contains("актуален", message);
+        Assert.DoesNotContain("можно обновить", message);
     }
 }
