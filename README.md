@@ -60,7 +60,11 @@ Discord.Net с исправлением проверки MLS welcome/proposal (`
 2. Положите модели piper в `models/tts-models`: обязательную
    `ru_RU-denis-medium.onnx` (голос по умолчанию) и при необходимости
    `ru_RU-dmitri-medium.onnx`, `ru_RU-irina-medium.onnx`,
-   `ru_RU-ruslan-medium.onnx` (каждой `.onnx` нужен одноимённый `.onnx.json`).
+   `ru_RU-natasha-medium.onnx`, `ru_RU-ruslan-medium.onnx` (каждой `.onnx`
+   нужен одноимённый `.onnx.json`). Чтобы скачать новые и обновить изменившиеся
+   голоса из `rhasspy/piper-voices`, выполните `scripts\sync-voices.ps1`
+   (или `scripts\sync-voices.ps1 -Language ru_RU,en_US` для других языков):
+   скрипт кладёт файлы в `models/tts-models`, а уже актуальные пропускает.
    Список голосов формируется автоматически из реально установленных пар
    `ru_RU-<голос>-<качество>.onnx` + `.onnx.json` (`TtsVoiceCatalog`): дубликаты
    по имени голоса схлопываются, служебные файлы вроде `model.onnx` в список не
@@ -228,8 +232,8 @@ Host=postgresdb;Port=5432;Database=curlypartydb;Username=curlyparty;Password=cur
   `is-in-current-service-only=false`, копия уйдёт связанному аккаунту в Telegram.
   `voice` выбирает голос из динамического enum-списка установленных моделей
   (автодополнение в Discord): `denis` (по умолчанию), `dmitri`, `irina`,
-  `ruslan` и обученные голоса, например `curlyfox`; можно указать и файл
-  модели `ru_RU-curlyfox-medium.onnx`.
+  `natasha`, `ruslan` и обученные голоса, например `curlyfox`; можно указать и
+  файл модели `ru_RU-curlyfox-medium.onnx`.
 - `/voice-record start|stop` — запись голосовых образцов участников голосового
   канала (только администратору, по умолчанию `curly_fox`). Бот подключается к
   каналу и пишет каждого участника в отдельный WAV в `Data/voice-samples/session_*`
@@ -293,6 +297,14 @@ TTS-движок — собственный контейнер `tts-engine` (`py
 передайте `TRAIN_WARMSTART_CKPT=/app/checkpoints/<файл>.ckpt`. Без checkpoint
 `voice-trainer` обучает с нуля — на CPU это крайне долго и качество с десятками
 секунд записи будет низким. Число эпох по умолчанию — `TRAIN_DEFAULT_EPOCHS`.
+
+Русские модели Piper (`espeak.voice: ru`) уже умеют читать латинские слова:
+espeak-ng автоматически переключает их на английскую фонетику, а в phoneme map
+модели есть нужные символы, поэтому английские слова в русском тексте
+произносятся с русским акцентом. Для более естественного «гибридного» голоса с
+тем же тембром запишите образцы, где диктор читает смешанный русско-английский
+текст, и переобучите голос по ним тем же `/voice-train` — фонемы английских слов
+попадут в датасет автоматически.
 
 ### Telegram
 

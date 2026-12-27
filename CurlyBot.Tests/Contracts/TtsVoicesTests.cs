@@ -7,6 +7,8 @@ public sealed class TtsVoicesTests
     [Theory]
     [InlineData("irina", "irina")]
     [InlineData("Ирина", "irina")]
+    [InlineData("Наташа", "natasha")]
+    [InlineData("ru_RU-natasha-medium.onnx", "natasha")]
     [InlineData("ru_RU-irina-medium.onnx", "irina")]
     [InlineData("ru_RU-irina-medium", "irina")]
     [InlineData("ru_RU-curlyfox-medium.onnx", "ru_RU-curlyfox-medium.onnx")]

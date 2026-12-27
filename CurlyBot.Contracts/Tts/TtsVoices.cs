@@ -24,6 +24,7 @@ public static class TtsVoices
         new("denis", "Денис", "ru_RU-denis-medium.onnx", "спокойный мужской"),
         new("dmitri", "Дмитрий", "ru_RU-dmitri-medium.onnx", "низкий мужской"),
         new("irina", "Ирина", "ru_RU-irina-medium.onnx", "мягкий женский"),
+        new("natasha", "Наташа", "ru_RU-natasha-medium.onnx", "ясный женский"),
         new("ruslan", "Руслан", "ru_RU-ruslan-medium.onnx", "выразительный мужской")
     ];
 
