@@ -38,6 +38,11 @@ Discord-бота; запускается профилем compose `training` п�
 `CurlyBot.Domain` больше не используется: его контракты перенесены в
 `CurlyBot.Contracts`.
 
+Для голосового DAVE-шифрования в `CurlyBot.DiscordBot` закреплена ночная сборка
+Discord.Net с исправлением проверки MLS welcome/proposal (`RestoreAdditionalProjectSources`
+указывает на `baget.discordnet.dev`), а в `CurlyBot.DiscordBot/libs/libdave.so`
+лежит нативная библиотека libdave v1.3.0 — версии нужно обновлять вместе.
+
 ## Быстрый запуск
 
 1. Скопируйте шаблон и заполните токены:

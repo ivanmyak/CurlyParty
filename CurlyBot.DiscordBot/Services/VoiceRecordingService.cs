@@ -311,6 +311,15 @@ public sealed class VoiceRecordingService : IAsyncDisposable
                     if (frame.Payload is null || frame.Payload.Length == 0)
                         continue;
 
+                    if (recording.AudioBytes == 0)
+                    {
+                        _logger.LogInformation(
+                            "[VOICERECORD] Получен первый аудиокадр от {User} ({UserId}, {Bytes} байт)",
+                            recording.Username,
+                            recording.UserId,
+                            frame.Payload.Length);
+                    }
+
                     writer.Write(frame.Payload, 0, frame.Payload.Length);
                     recording.AddAudioBytes(frame.Payload.Length);
                 }
@@ -366,8 +375,15 @@ public sealed class VoiceRecordingService : IAsyncDisposable
             {
                 foreach (var recording in _users.Values)
                 {
+                    var bytes = recording.AudioBytes;
+                    _logger.LogInformation(
+                        "[VOICERECORD] Пользователь {User} ({UserId}): получено {Bytes} байт аудио",
+                        recording.Username,
+                        recording.UserId,
+                        bytes);
+
                     // Минимальная длина ~1 секунда, чтобы не плодить пустые файлы.
-                    if (recording.AudioBytes < 48000 * 4)
+                    if (bytes < 48000 * 4)
                     {
                         if (File.Exists(recording.FilePath))
                         {
