@@ -23,6 +23,7 @@ import subprocess
 import sys
 import time
 import wave
+import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -217,6 +218,9 @@ def split_intervals(intervals: list[tuple[float, float]]) -> list[tuple[float, f
 
 def extract_chunks(sources: list[Path], wav_dir: Path) -> list[tuple[Path, float]]:
     wav_dir.mkdir(parents=True, exist_ok=True)
+    # Недописанные при аварийном останове файлы не должны попасть в датасет.
+    for stale in wav_dir.glob("*.part.wav"):
+        stale.unlink(missing_ok=True)
     chunks: list[tuple[Path, float]] = []
     index = 0
     for source in sources:
@@ -228,17 +232,23 @@ def extract_chunks(sources: list[Path], wav_dir: Path) -> list[tuple[Path, float
         for start, end in split_intervals(intervals):
             index += 1
             target = wav_dir / f"utt_{index:04d}.wav"
+            if target.is_file() and target.stat().st_size > 44:
+                # Фрагмент уже вырезан до перезапуска — не тратим время на ffmpeg.
+                chunks.append((target, end - start))
+                continue
+            tmp_target = wav_dir / f"utt_{index:04d}.part.wav"
             command = [
                 "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
                 "-i", str(source), "-ss", f"{start:.3f}", "-t", f"{end - start:.3f}",
-                "-ac", "1", "-ar", str(SAMPLE_RATE), "-sample_fmt", "s16", str(target),
+                "-ac", "1", "-ar", str(SAMPLE_RATE), "-sample_fmt", "s16", str(tmp_target),
             ]
             result = subprocess.run(command, capture_output=True, text=True, check=False)
-            if result.returncode != 0 or not target.is_file() or target.stat().st_size <= 44:
+            if result.returncode != 0 or not tmp_target.is_file() or tmp_target.stat().st_size <= 44:
                 LOG.warning("Не удалось вырезать фрагмент %s [%.1f–%.1f]: %s",
                             source, start, end, result.stderr.strip())
-                target.unlink(missing_ok=True)
+                tmp_target.unlink(missing_ok=True)
                 continue
+            os.replace(tmp_target, target)
             chunks.append((target, end - start))
     return chunks
 
@@ -281,6 +291,44 @@ def transcribe(path: Path) -> str:
     return clean_transcript(" ".join(segment.text for segment in segments))
 
 
+def load_existing_dataset(dataset_dir: Path, metadata_path: Path) -> tuple[Path, Path, float, int] | None:
+    """Возвращает уже готовый датасет, если распознавание речи успело завершиться."""
+    if not metadata_path.is_file():
+        return None
+    try:
+        raw_lines = metadata_path.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return None
+    wav_dir = dataset_dir / "wavs"
+    total_seconds = 0.0
+    count = 0
+    for line in raw_lines:
+        if "|" not in line:
+            continue
+        name, text = line.split("|", 1)
+        wav = wav_dir / name.strip()
+        duration = wav_duration(wav) if wav.is_file() else None
+        if not text.strip() or not duration:
+            return None
+        total_seconds += duration
+        count += 1
+    if count == 0:
+        return None
+    return dataset_dir, metadata_path, total_seconds, count
+
+
+def load_transcripts(path: Path) -> dict[str, str]:
+    if not path.is_file():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    return {str(key): str(value) for key, value in data.items()}
+
+
 def build_dataset(job: dict, work: Path) -> tuple[Path, Path, float, int]:
     write_status(job, "preparing", "Ищу записи пользователя и вырезаю фрагменты речи", progress=0.05)
     sources = find_user_audio(job)
@@ -291,32 +339,46 @@ def build_dataset(job: dict, work: Path) -> tuple[Path, Path, float, int]:
 
     dataset_dir = work / "dataset"
     wav_dir = dataset_dir / "wavs"
-    if dataset_dir.exists():
-        shutil.rmtree(dataset_dir)
     metadata_path = dataset_dir / "metadata.csv"
+    existing = load_existing_dataset(dataset_dir, metadata_path)
+    if existing is not None:
+        _, _, seconds, clips = existing
+        LOG.info("Датасет %s уже готов: %d фрагментов, %.1f с речи", job["id"], clips, seconds)
+        return existing
+
+    dataset_dir.mkdir(parents=True, exist_ok=True)
     chunks = extract_chunks(sources, wav_dir)
     if not chunks:
         raise RuntimeError("В записях не удалось выделить фрагменты речи.")
 
+    # Кэш распознанных фрагментов: после перезапуска не тратим время на ASR заново.
+    transcripts_path = dataset_dir / "transcripts.json"
+    transcripts = load_transcripts(transcripts_path)
     lines: list[str] = []
     total_seconds = 0.0
     for chunk_index, (chunk_path, duration) in enumerate(chunks, start=1):
-        progress = 0.1 + 0.4 * (chunk_index / len(chunks))
-        write_status(
-            job,
-            "transcribing",
-            f"Распознаю речь: фрагмент {chunk_index} из {len(chunks)}",
-            progress=round(progress, 3),
-        )
-        try:
-            text = transcribe(chunk_path)
-        except Exception as exc:  # noqa: BLE001
-            LOG.warning("Ошибка распознавания %s: %s", chunk_path, exc)
-            text = ""
+        name = chunk_path.name
+        if name in transcripts:
+            text = transcripts[name]
+        else:
+            progress = 0.1 + 0.4 * (chunk_index / len(chunks))
+            write_status(
+                job,
+                "transcribing",
+                f"Распознаю речь: фрагмент {chunk_index} из {len(chunks)}",
+                progress=round(progress, 3),
+            )
+            try:
+                text = transcribe(chunk_path)
+            except Exception as exc:  # noqa: BLE001
+                LOG.warning("Ошибка распознавания %s: %s", chunk_path, exc)
+                text = ""
+            transcripts[name] = text
+            atomic_write_json(transcripts_path, transcripts)
         if not text:
             chunk_path.unlink(missing_ok=True)
             continue
-        lines.append(f"{chunk_path.name}|{text}")
+        lines.append(f"{name}|{text}")
         total_seconds += duration
 
     if not lines:
@@ -327,9 +389,43 @@ def build_dataset(job: dict, work: Path) -> tuple[Path, Path, float, int]:
             f"нужно минимум {MIN_SPEECH_SECONDS:.0f} с. Запишите более длинную сессию."
         )
 
-    dataset_dir.mkdir(parents=True, exist_ok=True)
     metadata_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
     return dataset_dir, metadata_path, total_seconds, len(lines)
+
+
+def find_resume_checkpoint(lightning_dir: Path) -> Path | None:
+    """Ищет самый свежий целый checkpoint Lightning для продолжения обучения."""
+    if not lightning_dir.is_dir():
+        return None
+    candidates = [p for p in lightning_dir.rglob("*.ckpt") if p.is_file()]
+    candidates.sort(key=lambda p: p.stat().st_mtime, reverse=True)
+    for candidate in candidates:
+        try:
+            with zipfile.ZipFile(candidate) as archive:
+                if archive.namelist():
+                    return candidate
+        except (OSError, zipfile.BadZipFile):
+            LOG.warning("Пропускаю повреждённый checkpoint %s", candidate)
+    return None
+
+
+def training_done_file(work: Path) -> Path:
+    return work / "training-done.json"
+
+
+def read_training_done(work: Path) -> Path | None:
+    marker = training_done_file(work)
+    if not marker.is_file():
+        return None
+    try:
+        data = json.loads(marker.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    relative = str(data.get("checkpoint") or "") if isinstance(data, dict) else ""
+    if not relative:
+        return None
+    checkpoint = work / relative
+    return checkpoint if checkpoint.is_file() else None
 
 
 def run_training(job: dict, work: Path, dataset_dir: Path, metadata_path: Path) -> Path:
@@ -338,6 +434,13 @@ def run_training(job: dict, work: Path, dataset_dir: Path, metadata_path: Path) 
     cache_dir = work / "cache"
     config_path = work / "voice.json"
     log_path = work / "train.log"
+
+    done_checkpoint = read_training_done(work)
+    if done_checkpoint is not None:
+        if not config_path.is_file():
+            raise RuntimeError("Обучение завершилось, но JSON-конфиг голоса не найден.")
+        LOG.info("Обучение %s уже завершено, checkpoint %s", job["id"], done_checkpoint)
+        return done_checkpoint
 
     command = [
         sys.executable, "-m", "piper_tts.train", "fit",
@@ -369,14 +472,25 @@ def run_training(job: dict, work: Path, dataset_dir: Path, metadata_path: Path) 
             "будут значительно хуже, чем при fine-tune из checkpoint .ckpt."
         )
 
-    write_status(job, "training", f"Обучаю голос «{voice_id}»: эпох {epochs}", progress=0.5)
+    resume_checkpoint = find_resume_checkpoint(work / "lightning")
+    if resume_checkpoint is not None:
+        command += ["--ckpt_path", str(resume_checkpoint)]
+        LOG.info("Продолжаю обучение с checkpoint %s", resume_checkpoint)
+        message = f"Продолжаю обучение голоса «{voice_id}»: эпох {epochs}"
+    else:
+        message = f"Обучаю голос «{voice_id}»: эпох {epochs}"
+    write_status(job, "training", message, progress=0.5)
     LOG.info("Запуск обучения: %s", " ".join(command))
 
     env = os.environ.copy()
     env["PYTHONUNBUFFERED"] = "1"
     started = time.monotonic()
     deadline = started + TRAIN_TIMEOUT_HOURS * 3600
-    with log_path.open("w", encoding="utf-8", errors="replace") as log_file:
+    mode = "a" if resume_checkpoint is not None else "w"
+    with log_path.open(mode, encoding="utf-8", errors="replace") as log_file:
+        if resume_checkpoint is not None:
+            log_file.write(f"\n--- Продолжение обучения {iso_now()} с {resume_checkpoint} ---\n")
+            log_file.flush()
         process = subprocess.Popen(
             command, cwd=str(work), stdout=log_file, stderr=subprocess.STDOUT, env=env
         )
@@ -409,7 +523,12 @@ def run_training(job: dict, work: Path, dataset_dir: Path, metadata_path: Path) 
         raise RuntimeError("Обучение завершилось, но checkpoint .ckpt не найден.")
     if not config_path.is_file():
         raise RuntimeError("Обучение не создало JSON-конфиг голоса.")
-    return checkpoints[-1]
+    checkpoint = checkpoints[-1]
+    atomic_write_json(
+        training_done_file(work),
+        {"checkpoint": checkpoint.relative_to(work).as_posix(), "finishedAt": iso_now()},
+    )
+    return checkpoint
 
 
 def export_voice(job: dict, work: Path, checkpoint: Path) -> str:
@@ -455,11 +574,14 @@ def process_job(job: dict) -> None:
     job["id"] = job_id
     job["voiceId"] = voice_id
     work = WORK_DIR / job_id
-    if work.exists():
-        shutil.rmtree(work)
+    resuming = (work / "dataset").exists() or (work / "lightning").exists()
     work.mkdir(parents=True, exist_ok=True)
     write_status(job, "queued", "Задание принято в работу", progress=0.0)
-    LOG.info("Задание %s: голос=%s, пользователь=%s", job_id, voice_id, job.get("userId"))
+    LOG.info(
+        "Задание %s: голос=%s, пользователь=%s%s",
+        job_id, voice_id, job.get("userId"),
+        " (продолжаю с сохранённого состояния)" if resuming else "",
+    )
 
     try:
         dataset_dir, metadata_path, seconds, clips = build_dataset(job, work)
@@ -512,7 +634,14 @@ def main() -> int:
                     continue
                 try:
                     process_job(job)
-                finally:
+                except KeyboardInterrupt:
+                    raise
+                except Exception:  # noqa: BLE001
+                    LOG.exception("Не удалось обработать задание %s", job_path)
+                else:
+                    # Задание удаляется только после штатного завершения (completed
+                    # или failed). При аварийном останове файл остаётся в очереди,
+                    # и после перезапуска работа продолжится с сохранённых файлов.
                     job_path.unlink(missing_ok=True)
             time.sleep(POLL_SECONDS)
     except KeyboardInterrupt:
