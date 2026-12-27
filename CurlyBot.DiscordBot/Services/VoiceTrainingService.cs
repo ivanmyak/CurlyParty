@@ -234,7 +234,7 @@ public sealed class VoiceTrainingService
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
         var pendingJobs = jobs
             .Where(j => !string.IsNullOrWhiteSpace(j.Id) && !statusIds.Contains(j.Id!))
-            .OrderBy(j => j.CreatedAt ?? DateTimeOffset.MaxValue)
+            .OrderBy(j => j.CreatedAt ?? string.Empty, StringComparer.Ordinal)
             .ToList();
 
         var builder = new StringBuilder();
@@ -342,7 +342,7 @@ public sealed class VoiceTrainingService
 
         var activeJob = jobs
             .Where(j => string.Equals(j.VoiceId, voice.Id, StringComparison.OrdinalIgnoreCase))
-            .OrderBy(j => j.CreatedAt ?? DateTimeOffset.MaxValue)
+            .OrderBy(j => j.CreatedAt ?? string.Empty, StringComparer.Ordinal)
             .FirstOrDefault();
         if (activeJob is not null)
         {
@@ -663,7 +663,7 @@ public sealed class VoiceTrainingService
         public string? DisplayName { get; set; }
         public string[]? Sessions { get; set; }
         public int? Epochs { get; set; }
-        public DateTimeOffset? CreatedAt { get; set; }
+        public string? CreatedAt { get; set; }
         public DateTimeOffset? UpdatedAt { get; set; }
     }
 
@@ -676,6 +676,6 @@ public sealed class VoiceTrainingService
         public string? DisplayName { get; set; }
         public string[]? Sessions { get; set; }
         public int? Epochs { get; set; }
-        public DateTimeOffset? CreatedAt { get; set; }
+        public string? CreatedAt { get; set; }
     }
 }

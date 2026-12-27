@@ -404,4 +404,46 @@ public sealed class VoiceTrainingServiceTests : IDisposable
         Assert.Contains("актуален", message);
         Assert.DoesNotContain("можно обновить", message);
     }
+
+    [Fact]
+    public async Task ListJobsAsync_ToleratesLegacyDotNetDateInCreatedAt()
+    {
+        var jobsDir = Path.Combine(TrainingPath, "jobs");
+        var statusDir = Path.Combine(TrainingPath, "status");
+        Directory.CreateDirectory(jobsDir);
+        Directory.CreateDirectory(statusDir);
+        await File.WriteAllTextAsync(
+            Path.Combine(jobsDir, "001-varvara.json"),
+            """
+            {
+              "id": "varvara-1",
+              "voiceId": "varvara",
+              "userId": "111",
+              "sessions": ["session_20261226-100000"],
+              "epochs": 10,
+              "createdAt": "/Date(1798397724499)/"
+            }
+            """);
+        await File.WriteAllTextAsync(
+            Path.Combine(statusDir, "varvara-1.json"),
+            """
+            {
+              "id": "varvara-1",
+              "voiceId": "varvara",
+              "state": "transcribing",
+              "progress": 0.42,
+              "message": "Распознаю речь",
+              "createdAt": "/Date(1798397724499)/",
+              "updatedAt": "2026-12-27T19:18:11.841628+00:00"
+            }
+            """);
+
+        var service = CreateService();
+        var (ok, message) = await service.ListJobsAsync();
+
+        Assert.True(ok);
+        Assert.Contains("varvara-1", message);
+        Assert.Contains("распознавание речи", message);
+        Assert.Contains("42%", message);
+    }
 }
