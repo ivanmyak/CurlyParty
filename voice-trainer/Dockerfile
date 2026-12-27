@@ -11,7 +11,9 @@ RUN apt-get update \
 
 # CPU-сборка torch, затем исходники piper1-gpl (для обучения нужен
 # скомпилированный monotonic_align, которого нет в wheel) и faster-whisper.
-RUN pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu "torch>=2.5,<3" \
+# torch закреплён на 2.15.0 (как в CI piper1-gpl): в 2.16 убран публичный
+# torch.jit.script, на который опирается train/vits/commons.py.
+RUN pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu "torch==2.15.0" \
     && pip install --no-cache-dir faster-whisper \
     && git clone --depth 1 --branch v1.9.2 https://github.com/OHF-Voice/piper1-gpl.git /opt/piper1-gpl \
     && cd /opt/piper1-gpl \
