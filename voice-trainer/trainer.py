@@ -251,8 +251,26 @@ def transcribe(path: Path) -> str:
         _asr_model = WhisperModel(
             ASR_MODEL_NAME, device=ASR_DEVICE, compute_type=ASR_COMPUTE_TYPE
         )
+
+    # Декодируем через ffmpeg в float32 PCM 16 кГц и передаём массив напрямую:
+    # так не зависим от несовместимости faster-whisper с новыми версиями PyAV.
+    import numpy as np
+
+    result = subprocess.run(
+        [
+            "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error",
+            "-i", str(path), "-f", "f32le", "-ac", "1", "-ar", "16000", "-",
+        ],
+        capture_output=True,
+        check=False,
+    )
+    if result.returncode != 0 or not result.stdout:
+        detail = result.stderr.decode("utf-8", errors="replace").strip()
+        raise RuntimeError(f"ffmpeg не смог декодировать {path.name}: {detail}")
+    audio = np.frombuffer(result.stdout, dtype=np.float32)
+
     segments, _info = _asr_model.transcribe(
-        str(path), language=ASR_LANGUAGE, beam_size=1, vad_filter=True
+        audio, language=ASR_LANGUAGE, beam_size=1, vad_filter=True
     )
     return clean_transcript(" ".join(segment.text for segment in segments))
 
