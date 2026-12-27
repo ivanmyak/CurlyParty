@@ -41,7 +41,9 @@ Discord-бота; запускается профилем compose `training` п�
 Для голосового DAVE-шифрования в `CurlyBot.DiscordBot` закреплена ночная сборка
 Discord.Net с исправлением проверки MLS welcome/proposal (`RestoreAdditionalProjectSources`
 указывает на `baget.discordnet.dev`), а в `CurlyBot.DiscordBot/libs/libdave.so`
-лежит нативная библиотека libdave v1.3.0 — версии нужно обновлять вместе.
+лежит нативная библиотека libdave v1.2.2 — её C-API должен совпадать с
+биндингами выбранной сборки Discord.Net (в v1.3.0 API распознавания
+пользователей изменился, поэтому обновлять версии нужно только вместе).
 
 ## Быстрый запуск
 
