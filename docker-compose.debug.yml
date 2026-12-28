@@ -20,6 +20,7 @@ services:
     container_name: curlyparty-rabbitmq-container
     restart: unless-stopped
     environment:
+      TZ: ${TZ:-Europe/Minsk}
       RABBITMQ_DEFAULT_USER: curlyparty
       RABBITMQ_DEFAULT_PASS: curlyparty_dev
     ports:
@@ -42,6 +43,7 @@ services:
       dockerfile: CurlyBot.IdentityService/Dockerfile
     restart: unless-stopped
     environment:
+      TZ: ${TZ:-Europe/Minsk}
       ASPNETCORE_URLS: http://+:8080
       IdentityService__ApiKey: ${CURLYPARTY_API_KEY:-curlyparty_internal_key}
       ConnectionStrings__Postgres: Host=${CURLYPARTY_DB_HOST:-postgresdb};Port=${CURLYPARTY_DB_PORT:-5432};Database=${CURLYPARTY_DB_NAME:-curlypartydb};Username=${CURLYPARTY_DB_USER:-curlyparty};Password=${CURLYPARTY_DB_PASSWORD:-curlyparty_dev}
@@ -66,6 +68,7 @@ services:
       dockerfile: CurlyBot.SpeechService/Dockerfile
     restart: unless-stopped
     environment:
+      TZ: ${TZ:-Europe/Minsk}
       ASPNETCORE_URLS: http://+:8080
       Speech__EngineUrl: http://tts:5000
       Speech__OutputPath: /data/tts
@@ -95,6 +98,7 @@ services:
     env_file: "debug.env"
     restart: unless-stopped
     environment:
+      TZ: ${TZ:-Europe/Minsk}
       IdentityService__BaseUrl: http://identity:8080
       IdentityService__ApiKey: ${CURLYPARTY_API_KEY:-curlyparty_internal_key}
       RabbitMq__Host: rabbitmq
@@ -123,6 +127,7 @@ services:
     env_file: "debug.env"
     restart: unless-stopped
     environment:
+      TZ: ${TZ:-Europe/Minsk}
       IdentityService__BaseUrl: http://identity:8080
       IdentityService__ApiKey: ${CURLYPARTY_API_KEY:-curlyparty_internal_key}
       RabbitMq__Host: rabbitmq
@@ -149,6 +154,7 @@ services:
       dockerfile: tts-engine/Dockerfile
     restart: unless-stopped
     environment:
+      TZ: ${TZ:-Europe/Minsk}
       TTS_DEFAULT_VOICE: ru_RU-denis-medium.onnx
     volumes:
       - ./models/tts-models:/app/models
@@ -162,6 +168,7 @@ services:
     profiles: ["training"]
     restart: unless-stopped
     environment:
+      TZ: ${TZ:-Europe/Minsk}
       VOICE_SAMPLES_DIR: /app/Data/voice-samples
       VOICE_TRAINING_DIR: /app/Data/voice-training
       TTS_MODELS_DIR: /app/models

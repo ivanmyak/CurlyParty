@@ -212,6 +212,7 @@ Host=postgresdb;Port=5432;Database=curlypartydb;Username=curlyparty;Password=cur
 | `Speech__ModelsPath` | Каталог моделей для SpeechService (в compose — `/app/models`) |
 | `Tts__ModelsPath` | Каталог моделей для списка голосов ботов (в compose — `/app/models`, только чтение) |
 | `TTS_DEFAULT_VOICE` | Голос по умолчанию в TTS-движке (по умолчанию `ru_RU-denis-medium.onnx`) |
+| `TZ` | Часовой пояс контейнеров, в котором показываются логи (по умолчанию `Europe/Minsk`, UTC+3); статусы заданий хранят время в UTC |
 | `TRAIN_WARMSTART_CKPT` | Checkpoint `.ckpt` для тёплого старта `voice-trainer` внутри контейнера (например `/app/checkpoints/base.ckpt`); ONNX-модель для обучения не подходит |
 | `TRAIN_DEFAULT_EPOCHS` | Эпох обучения по умолчанию в `voice-trainer` (50) |
 | `VoiceTraining__AdminUsernames__0`, `VoiceTraining__AdminUserIds__0` | Discord-имена и ID администраторов записи голоса (по умолчанию `curly_fox`) |
