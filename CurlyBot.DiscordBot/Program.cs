@@ -132,6 +132,12 @@ internal class Program
             return Task.CompletedTask;
         };
 
+        interactions.Log += (msg) =>
+        {
+            Console.WriteLine(msg.ToString());
+            return Task.CompletedTask;
+        };
+
         client.Ready += async () =>
         {
             await interactions.AddModulesAsync(Assembly.GetEntryAssembly(), host.Services);

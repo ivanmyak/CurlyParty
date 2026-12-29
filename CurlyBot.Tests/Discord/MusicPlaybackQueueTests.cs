@@ -120,6 +120,62 @@ public sealed class MusicPlaybackQueueTests
         Assert.Equal(0, queue.UpcomingCount);
     }
 
+    [Fact]
+    public void SwapUpcoming_SwapsTracksByOneBasedPosition()
+    {
+        var queue = new MusicPlaybackQueue();
+        queue.Enqueue(new[] { Entry("A"), Entry("B"), Entry("C") }, MusicEnqueueMode.Append);
+        queue.AdvanceToNext(); // Current = A, upcoming [B, C]
+
+        Assert.True(queue.SwapUpcoming(1, 2));
+        Assert.Equal(new[] { "C", "B" }, queue.Upcoming.Select(e => e.Track.Title));
+
+        Assert.True(queue.SwapUpcoming(2, 1));
+        Assert.Equal(new[] { "B", "C" }, queue.Upcoming.Select(e => e.Track.Title));
+    }
+
+    [Fact]
+    public void SwapUpcoming_OutOfRange_ReturnsFalseAndKeepsOrder()
+    {
+        var queue = new MusicPlaybackQueue();
+        queue.Enqueue(new[] { Entry("A"), Entry("B") }, MusicEnqueueMode.Append);
+        queue.AdvanceToNext();
+
+        Assert.False(queue.SwapUpcoming(1, 5));
+        Assert.False(queue.SwapUpcoming(0, 1));
+        Assert.Equal(new[] { "B" }, queue.Upcoming.Select(e => e.Track.Title));
+    }
+
+    [Fact]
+    public void RemoveUpcoming_RemovesTrackAndShiftsFollowing()
+    {
+        var queue = new MusicPlaybackQueue();
+        queue.Enqueue(new[] { Entry("A"), Entry("B"), Entry("C") }, MusicEnqueueMode.Append);
+        queue.AdvanceToNext(); // Current = A, upcoming [B, C]
+
+        var removed = queue.RemoveUpcoming(1);
+
+        Assert.Equal("B", removed?.Track.Title);
+        Assert.Equal(new[] { "C" }, queue.Upcoming.Select(e => e.Track.Title));
+        Assert.Equal(1, queue.UpcomingCount);
+        Assert.Null(queue.RemoveUpcoming(2));
+        Assert.Equal(new[] { "C" }, queue.Upcoming.Select(e => e.Track.Title));
+    }
+
+    [Fact]
+    public void AddToHistory_KeepsOnlyLastFiftyTracks()
+    {
+        var queue = new MusicPlaybackQueue();
+        queue.Enqueue(Enumerable.Range(1, 55).Select(i => Entry($"Track{i}")), MusicEnqueueMode.Append);
+
+        for (var i = 0; i < 56; i++)
+            queue.AdvanceToNext();
+
+        Assert.Equal(50, queue.HistoryCount);
+        Assert.Equal("Track6", queue.History[0].Track.Title);
+        Assert.Equal("Track55", queue.History[^1].Track.Title);
+    }
+
     private static MusicQueueEntry Entry(string title)
         => new(new MusicTrack(title, $"https://www.youtube.com/watch?v={title}", TimeSpan.FromSeconds(60)));
 }

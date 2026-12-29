@@ -7,12 +7,16 @@ namespace CurlyBot.DiscordBot.Commands;
 /// <summary>
 ///     Слэш-команды управления музыкальной очередью Discord-бота:
 ///     <c>/play_list</c>, <c>/play_pause</c>, <c>/play_stop</c>, <c>/play_play</c>,
-///     <c>/play_next</c>, <c>/play_prev</c> и <c>/play_clean</c>.
+///     <c>/play_next</c>, <c>/play_prev</c>, <c>/play_clean</c>,
+///     <c>/play_queue_swap</c> и <c>/play_queue_remove</c>.
 /// </summary>
 public class MusicControlModule : InteractionModuleBase<SocketInteractionContext>
 {
     private const int MaxListedUpcoming = 20;
     private const int MaxListedHistory = 10;
+    private const int MaxResponseLength = 1900;
+    private const int MaxTitleLength = 90;
+    private const int MaxAuthorLength = 40;
 
     private readonly MusicPlayerService _music;
 
@@ -41,63 +45,96 @@ public class MusicControlModule : InteractionModuleBase<SocketInteractionContext
             return;
         }
 
-        var builder = new StringBuilder();
-        builder.Append("🎵 **Музыкальная очередь**");
+        // Сообщение Discord ограничено 2000 символами, поэтому длинные списки
+        // и названия аккуратно подрезаются под бюджет, а не отправляются целиком.
+        var lines = new List<string>();
+        var length = 0;
 
+        bool TryAdd(string line)
+        {
+            var added = line.Length + 1;
+            if (length + added > MaxResponseLength)
+                return false;
+
+            lines.Add(line);
+            length += added;
+            return true;
+        }
+
+        var header = new StringBuilder("🎵 **Музыкальная очередь**");
         if (!string.IsNullOrWhiteSpace(snapshot.ChannelName))
-            builder.Append(" — канал **").Append(EscapeMarkdown(snapshot.ChannelName)).Append("**");
+            header.Append(" — канал **").Append(EscapeMarkdown(snapshot.ChannelName)).Append("**");
+        TryAdd(header.ToString());
 
-        builder.Append('\n');
-        builder.Append("Состояние: ").Append(FormatState(snapshot));
+        var stateLine = new StringBuilder("Состояние: ").Append(FormatState(snapshot));
         if (snapshot.SuspendedByVoice)
-            builder.Append(" (временно приостановлена ради озвучки)");
-        builder.Append('\n');
+            stateLine.Append(" (временно приостановлена ради озвучки)");
+        TryAdd(stateLine.ToString());
 
         if (snapshot.Current is { } current)
         {
-            builder.Append("Сейчас: **").Append(EscapeMarkdown(current.Title)).Append("**");
-            builder.Append(FormatTrackMeta(current));
-            builder.Append('\n').Append('<').Append(current.Url).Append(">\n");
+            TryAdd($"Сейчас: {FormatTrackHeading(current, 120)}");
+            TryAdd($"<{current.Url}>");
         }
         else
         {
-            builder.Append("Сейчас ничего не играет.\n");
+            TryAdd("Сейчас ничего не играет.");
         }
 
         if (snapshot.Upcoming.Count > 0)
         {
-            builder.Append($"\nСледующие треки ({snapshot.Upcoming.Count}):\n");
-            var shown = Math.Min(snapshot.Upcoming.Count, MaxListedUpcoming);
-            for (var i = 0; i < shown; i++)
+            TryAdd(string.Empty);
+            TryAdd($"Следующие треки ({snapshot.Upcoming.Count}): Управление — /play_queue_swap, /play_queue_remove.");
+
+            var limit = Math.Min(snapshot.Upcoming.Count, MaxListedUpcoming);
+            var shown = 0;
+            for (var i = 0; i < limit; i++)
             {
-                var track = snapshot.Upcoming[i];
-                builder.Append(i + 1).Append(". **").Append(EscapeMarkdown(track.Title)).Append("**");
-                builder.Append(FormatTrackMeta(track)).Append('\n');
+                var line = $"{i + 1}. {FormatTrackHeading(snapshot.Upcoming[i])}";
+                if (!TryAdd(line))
+                    break;
+
+                shown++;
             }
 
-            if (snapshot.Upcoming.Count > shown)
-                builder.Append($"…и ещё {snapshot.Upcoming.Count - shown} трек(ов).\n");
+            if (shown < snapshot.Upcoming.Count)
+                TryAdd($"…и ещё {snapshot.Upcoming.Count - shown} трек(ов).");
         }
         else
         {
-            builder.Append("\nОчередь следующих треков пуста.\n");
+            TryAdd(string.Empty);
+            TryAdd("Очередь следующих треков пуста.");
         }
 
         if (snapshot.History.Count > 0)
         {
-            builder.Append($"\nИстория ({snapshot.History.Count}):\n");
+            TryAdd(string.Empty);
+            TryAdd($"История ({snapshot.History.Count}):");
+
             var skip = Math.Max(0, snapshot.History.Count - MaxListedHistory);
             if (skip > 0)
-                builder.Append($"…пропущено {skip} более ранних трек(ов).\n");
+                TryAdd($"…пропущено {skip} более ранних трек(ов).");
 
+            var historyShown = 0;
             for (var i = skip; i < snapshot.History.Count; i++)
             {
-                var track = snapshot.History[i];
-                builder.Append("• ").Append(EscapeMarkdown(track.Title)).Append('\n');
+                var line = $"• {FormatTrackHeading(snapshot.History[i], 70)}";
+                if (!TryAdd(line))
+                    break;
+
+                historyShown++;
             }
+
+            var historyOmitted = snapshot.History.Count - skip - historyShown;
+            if (historyOmitted > 0)
+                TryAdd($"…ещё {historyOmitted} в истории.");
         }
 
-        await RespondAsync(builder.ToString().TrimEnd(), ephemeral: true);
+        var text = string.Join('\n', lines).TrimEnd();
+        if (text.Length > 2000)
+            text = text[..2000];
+
+        await RespondAsync(text, ephemeral: true);
     }
 
     /// <summary>Ставит воспроизведение музыки на паузу.</summary>
@@ -124,6 +161,34 @@ public class MusicControlModule : InteractionModuleBase<SocketInteractionContext
     /// <returns>Задача выполнения команды.</returns>
     [SlashCommand("play_prev", "Вернуться к предыдущему треку из истории")]
     public Task PlayPrevAsync() => ExecuteAsync(guildId => _music.PreviousAsync(guildId));
+
+    /// <summary>
+    ///     Меняет местами два трека в очереди будущих треков.
+    /// </summary>
+    /// <param name="index1">Позиция первого трека в очереди (с 1).</param>
+    /// <param name="index2">Позиция второго трека в очереди (с 1).</param>
+    /// <returns>Задача выполнения команды.</returns>
+    [SlashCommand("play_queue_swap", "Поменять местами два трека в очереди (позиции из /play_list)")]
+    public Task PlayQueueSwapAsync(
+        [Summary("index_1", "Позиция первого трека в очереди")]
+        [Autocomplete(typeof(MusicQueueIndexAutocompleteHandler))]
+        int index1,
+        [Summary("index_2", "Позиция второго трека в очереди")]
+        [Autocomplete(typeof(MusicQueueIndexAutocompleteHandler))]
+        int index2)
+        => ExecuteAsync(guildId => _music.SwapQueueAsync(guildId, index1, index2));
+
+    /// <summary>
+    ///     Удаляет трек из очереди будущих треков по позиции.
+    /// </summary>
+    /// <param name="index">Позиция трека в очереди (с 1).</param>
+    /// <returns>Задача выполнения команды.</returns>
+    [SlashCommand("play_queue_remove", "Удалить трек из очереди по позиции из /play_list")]
+    public Task PlayQueueRemoveAsync(
+        [Summary("index", "Позиция трека в очереди")]
+        [Autocomplete(typeof(MusicQueueIndexAutocompleteHandler))]
+        int index)
+        => ExecuteAsync(guildId => _music.RemoveFromQueueAsync(guildId, index));
 
     /// <summary>
     ///     Очищает очередь воспроизведения; по умолчанию текущий трек продолжает играть.
@@ -161,17 +226,23 @@ public class MusicControlModule : InteractionModuleBase<SocketInteractionContext
         };
     }
 
+    private static string FormatTrackHeading(MusicTrackInfo track, int maxTitleLength = MaxTitleLength)
+        => $"**{EscapeMarkdown(Truncate(track.Title, maxTitleLength))}**{FormatTrackMeta(track)}";
+
     private static string FormatTrackMeta(MusicTrackInfo track)
     {
         var builder = new StringBuilder();
         if (!string.IsNullOrWhiteSpace(track.Author))
-            builder.Append(" — ").Append(EscapeMarkdown(track.Author));
+            builder.Append(" — ").Append(EscapeMarkdown(Truncate(track.Author, MaxAuthorLength)));
 
         if (track.Duration is { } duration)
             builder.Append(" [").Append(FormatDuration(duration)).Append(']');
 
         return builder.ToString();
     }
+
+    private static string Truncate(string value, int maxLength)
+        => value.Length <= maxLength ? value : value[..maxLength];
 
     private static string FormatDuration(TimeSpan duration)
         => duration.TotalHours >= 1

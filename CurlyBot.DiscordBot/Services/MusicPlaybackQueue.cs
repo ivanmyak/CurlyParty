@@ -169,6 +169,38 @@ public sealed class MusicPlaybackQueue
     }
 
     /// <summary>
+    ///     Меняет местами два трека в очереди будущих треков.
+    /// </summary>
+    /// <param name="firstIndex">Позиция первого трека (с 1).</param>
+    /// <param name="secondIndex">Позиция второго трека (с 1).</param>
+    /// <returns><c>true</c>, если обе позиции существуют.</returns>
+    public bool SwapUpcoming(int firstIndex, int secondIndex)
+    {
+        var first = NodeAt(firstIndex);
+        var second = NodeAt(secondIndex);
+        if (first is null || second is null)
+            return false;
+
+        (first.Value, second.Value) = (second.Value, first.Value);
+        return true;
+    }
+
+    /// <summary>
+    ///     Удаляет трек из очереди будущих треков по позиции.
+    /// </summary>
+    /// <param name="index">Позиция трека (с 1).</param>
+    /// <returns>Удалённая запись или <see langword="null" />, если позиция вне очереди.</returns>
+    public MusicQueueEntry? RemoveUpcoming(int index)
+    {
+        var node = NodeAt(index);
+        if (node is null)
+            return null;
+
+        _upcoming.Remove(node);
+        return node.Value;
+    }
+
+    /// <summary>
     ///     Очищает очередь будущих треков; при необходимости удаляет и текущий трек.
     /// </summary>
     /// <param name="includeCurrent">Удалить ли также текущий трек.</param>
@@ -199,5 +231,17 @@ public sealed class MusicPlaybackQueue
         _history.Add(entry);
         if (_history.Count > MaxHistoryItems)
             _history.RemoveAt(0);
+    }
+
+    private LinkedListNode<MusicQueueEntry>? NodeAt(int index)
+    {
+        if (index < 1 || index > _upcoming.Count)
+            return null;
+
+        var node = _upcoming.First;
+        for (var i = 1; i < index && node is not null; i++)
+            node = node.Next;
+
+        return node;
     }
 }

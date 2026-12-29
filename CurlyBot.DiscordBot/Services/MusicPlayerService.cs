@@ -355,6 +355,94 @@ public sealed class MusicPlayerService
             : new MusicOperationResult(true, "🧹 Очередь очищена, текущий трек продолжает играть.");
     }
 
+    /// <summary>
+    ///     Меняет местами два трека в очереди будущих треков.
+    /// </summary>
+    /// <param name="guildId">Идентификатор сервера.</param>
+    /// <param name="firstIndex">Позиция первого трека (с 1).</param>
+    /// <param name="secondIndex">Позиция второго трека (с 1).</param>
+    /// <returns>Результат операции.</returns>
+    public async Task<MusicOperationResult> SwapQueueAsync(ulong guildId, int firstIndex, int secondIndex)
+    {
+        if (!_sessions.TryGetValue(guildId, out var session))
+            return new MusicOperationResult(false, "Очередь воспроизведения пуста.");
+
+        string firstTitle;
+        string secondTitle;
+        MusicTrackStream? prefetch;
+        lock (session.Sync)
+        {
+            var count = session.Queue.UpcomingCount;
+            if (count == 0)
+                return new MusicOperationResult(false, "Очередь следующих треков пуста.");
+
+            if (firstIndex < 1 || firstIndex > count || secondIndex < 1 || secondIndex > count)
+                return new MusicOperationResult(false, $"Укажите позиции треков от 1 до {count}.");
+
+            if (firstIndex == secondIndex)
+            {
+                var title = session.Queue.Upcoming[firstIndex - 1].Track.Title;
+                return new MusicOperationResult(
+                    true,
+                    $"Позиции совпадают — трек **{EscapeMarkdown(title)}** остался на месте.");
+            }
+
+            firstTitle = session.Queue.Upcoming[firstIndex - 1].Track.Title;
+            secondTitle = session.Queue.Upcoming[secondIndex - 1].Track.Title;
+            session.Queue.SwapUpcoming(firstIndex, secondIndex);
+            prefetch = TakeInvalidPrefetchedLocked(session);
+            session.Signal();
+        }
+
+        if (prefetch is not null)
+            await prefetch.DisposeAsync();
+
+        return new MusicOperationResult(
+            true,
+            $"🔀 Треки переставлены: **{firstIndex}.** {EscapeMarkdown(firstTitle)} ↔ **{secondIndex}.** {EscapeMarkdown(secondTitle)}.");
+    }
+
+    /// <summary>
+    ///     Удаляет трек из очереди будущих треков по позиции.
+    /// </summary>
+    /// <param name="guildId">Идентификатор сервера.</param>
+    /// <param name="index">Позиция трека (с 1).</param>
+    /// <returns>Результат операции.</returns>
+    public async Task<MusicOperationResult> RemoveFromQueueAsync(ulong guildId, int index)
+    {
+        if (!_sessions.TryGetValue(guildId, out var session))
+            return new MusicOperationResult(false, "Очередь воспроизведения пуста.");
+
+        string title;
+        int remaining;
+        MusicTrackStream? prefetch;
+        lock (session.Sync)
+        {
+            var count = session.Queue.UpcomingCount;
+            if (count == 0)
+                return new MusicOperationResult(false, "Очередь следующих треков пуста.");
+
+            if (index < 1 || index > count)
+                return new MusicOperationResult(false, $"Укажите позицию трека от 1 до {count}.");
+
+            var removed = session.Queue.RemoveUpcoming(index);
+            if (removed is null)
+                return new MusicOperationResult(false, $"Укажите позицию трека от 1 до {count}.");
+
+            title = removed.Track.Title;
+            remaining = session.Queue.UpcomingCount;
+            prefetch = TakeInvalidPrefetchedLocked(session);
+            session.Signal();
+        }
+
+        if (prefetch is not null)
+            await prefetch.DisposeAsync();
+
+        return new MusicOperationResult(
+            true,
+            $"🗑 Трек **{EscapeMarkdown(title)}** удалён из очереди. Осталось треков: {remaining}.");
+    }
+
     /// <summary>Возвращает снимок музыкальной очереди сервера.</summary>
     /// <param name="guildId">Идентификатор сервера.</param>
     /// <returns>Снимок состояния очереди.</returns>
@@ -1041,6 +1129,18 @@ public sealed class MusicPlayerService
         session.PrefetchedStream = null;
         session.PrefetchedUrl = null;
         return stream;
+    }
+
+    private static MusicTrackStream? TakeInvalidPrefetchedLocked(GuildMusicSession session)
+    {
+        if (session.PrefetchedStream is null)
+            return null;
+
+        var nextUrl = session.Queue.PeekNext?.Track.Url;
+        if (string.Equals(session.PrefetchedUrl, nextUrl, StringComparison.Ordinal))
+            return null;
+
+        return TakePrefetchedLocked(session);
     }
 
     private static void CancelActiveLocked(GuildMusicSession session)
