@@ -1,9 +1,7 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
-using System.Text;
 using CurlyBot.Clients;
 using CurlyBot.Contracts;
-using CurlyBot.Contracts.Music;
 using CurlyBot.DiscordBot.Classes;
 using CurlyBot.DiscordBot.Interfaces;
 using Discord;
@@ -21,19 +19,16 @@ namespace CurlyBot.DiscordBot.Services
         private readonly ITranslate _translator;
         private readonly IVoiceTemplate _templates;
         private readonly DiscordSocketClient _client;
+        private readonly VoiceConnectionManager _connections;
+        private readonly MusicPlayerService _music;
         private readonly ILogger<VoiceQueueService> _logger;
 
         private readonly ConcurrentQueue<VoiceQueueItem> _queue = new();
         private readonly SemaphoreSlim _signal = new(0);
-        private readonly ConcurrentDictionary<ulong, (IAudioClient Client, ulong ChannelId)> _connections = new();
 
         private readonly int _delayBetweenMessagesMs;
-        private readonly int _connectTimeoutSeconds;
         private readonly int _playbackTimeoutSeconds;
         private readonly int _playbackBufferMs;
-        private readonly string _ytDlpPath;
-        private readonly int _musicStartTimeoutSeconds;
-        private readonly int _musicTrackTimeoutSeconds;
 
         public VoiceQueueService(
             IConfiguration config,
@@ -42,6 +37,8 @@ namespace CurlyBot.DiscordBot.Services
             DiscordSocketClient client,
             ITranslate translator,
             IVoiceTemplate templates,
+            VoiceConnectionManager connections,
+            MusicPlayerService music,
             ILogger<VoiceQueueService> logger)
         {
             _speech = speech;
@@ -49,17 +46,13 @@ namespace CurlyBot.DiscordBot.Services
             _client = client;
             _translator = translator;
             _templates = templates;
+            _connections = connections;
+            _music = music;
             _logger = logger;
 
             _delayBetweenMessagesMs = ReadPositiveInt(config, "VoiceSettings:DebounceDelayMilliseconds", 200, _logger);
-            _connectTimeoutSeconds = ReadPositiveInt(config, "VoiceSettings:ConnectTimeoutSeconds", 20, _logger);
             _playbackTimeoutSeconds = ReadPositiveInt(config, "VoiceSettings:PlaybackTimeoutSeconds", 120, _logger);
             _playbackBufferMs = ReadPositiveInt(config, "VoiceSettings:PlaybackBufferMilliseconds", 1000, _logger);
-
-            var ytDlp = config["Music:YtDlpPath"];
-            _ytDlpPath = string.IsNullOrWhiteSpace(ytDlp) ? "yt-dlp" : ytDlp;
-            _musicStartTimeoutSeconds = ReadPositiveInt(config, "Music:StreamStartTimeoutSeconds", 60, _logger);
-            _musicTrackTimeoutSeconds = ReadPositiveInt(config, "Music:TrackTimeoutSeconds", 1800, _logger);
 
             Task.Run(ProcessQueueAsync);
         }
@@ -193,40 +186,6 @@ namespace CurlyBot.DiscordBot.Services
         }
 
         // ================================
-        //  МУЗЫКА YOUTUBE
-        // ================================
-        public Task EnqueueMusicAsync(
-            IVoiceChannel channel,
-            IReadOnlyList<MusicTrack> tracks,
-            IMessageChannel? announceChannel = null,
-            string? requesterName = null,
-            string? playlistTitle = null)
-        {
-            if (tracks.Count == 0)
-                return Task.CompletedTask;
-
-            _logger.LogInformation(
-                "[VOICEMUSIC] EnqueueMusicAsync: channel={Channel}, tracks={Count}, requester={Requester}, playlist={Playlist}",
-                channel.Name,
-                tracks.Count,
-                requesterName ?? "<unknown>",
-                playlistTitle ?? "<unknown>");
-
-            _queue.Enqueue(new VoiceQueueItem
-            {
-                Channel = channel,
-                Text = playlistTitle ?? "Музыка",
-                MusicTracks = tracks,
-                AnnounceChannel = announceChannel,
-                RequesterName = requesterName,
-                PlaylistTitle = playlistTitle
-            });
-
-            _signal.Release();
-            return Task.CompletedTask;
-        }
-
-        // ================================
         //  ОСНОВНОЙ ОБРАБОТЧИК ОЧЕРЕДИ
         // ================================
         private async Task ProcessQueueAsync()
@@ -250,50 +209,35 @@ namespace CurlyBot.DiscordBot.Services
                     item.Recipient?.Username ?? "<null>"
                 );
 
+                var delayBeforeNext = false;
                 try
                 {
-                    if (item.MusicTracks is { Count: > 0 })
+                    if (string.IsNullOrWhiteSpace(item.Text))
                     {
-                        await HandleMusicItemAsync(item);
-                        await Task.Delay(_delayBetweenMessagesMs);
+                        _logger.LogInformation("[VOICEPROCQUEUE] Пустой текст в задаче — пропускаем");
+                    }
+                    else if (item.ForceDM && item.DmUser != null)
+                    {
+                        await HandleDmItemAsync(item);
+                    }
+                    else if (item.Channel == null && item.DmUser != null)
+                    {
+                        await HandleDmItemAsync(item);
+                    }
+                    else if (item.Channel == null)
+                    {
+                        _logger.LogWarning("[VOICEPROCQUEUE] Задача без канала и без DM-пользователя — пропускаем");
+                    }
+                    else if (!ChannelHasRealUsers(item.Channel))
+                    {
+                        _logger.LogInformation("[VOICEPROCQUEUE] Канал {Channel} пуст, отправляем в личку: {Text}",
+                            item.Channel.Name, item.Text);
+                        await FallbackToDmAsync(item);
                     }
                     else
                     {
-                        if (string.IsNullOrWhiteSpace(item.Text))
-                        {
-                            _logger.LogInformation("[VOICEPROCQUEUE] Пустой текст в задаче — пропускаем");
-                            continue;
-                        }
-
-                        if (item.ForceDM && item.DmUser != null)
-                        {
-                            await HandleDmItemAsync(item);
-                            continue;
-                        }
-
-                        if (item.Channel == null && item.DmUser != null)
-                        {
-                            await HandleDmItemAsync(item);
-                            continue;
-                        }
-
-                        if (item.Channel == null)
-                        {
-                            _logger.LogWarning("[VOICEPROCQUEUE] Задача без канала и без DM-пользователя — пропускаем");
-                            continue;
-                        }
-
-                        if (!ChannelHasRealUsers(item.Channel))
-                        {
-                            _logger.LogInformation("[VOICEPROCQUEUE] Канал {Channel} пуст, отправляем в личку: {Text}",
-                                item.Channel.Name, item.Text);
-                            await FallbackToDmAsync(item);
-                            continue;
-                        }
-
                         await PlayToVoiceChannelAsync(item);
-
-                        await Task.Delay(_delayBetweenMessagesMs);
+                        delayBeforeNext = true;
                     }
                 }
                 catch (Exception ex)
@@ -301,23 +245,15 @@ namespace CurlyBot.DiscordBot.Services
                     _logger.LogError(ex, "[VOICEPROCQUEUE] Ошибка при обработке очереди");
                 }
 
+                if (delayBeforeNext)
+                    await Task.Delay(_delayBetweenMessagesMs);
+
                 if (_queue.IsEmpty)
                 {
-                    _logger.LogInformation("[VOICEPROCQUEUE] Очередь пуста — закрываем все голосовые подключения");
-
-                    foreach (var kv in _connections)
+                    foreach (var guildId in _connections.ConnectedGuildIds)
                     {
-                        try
-                        {
-                            _logger.LogInformation("[VOICEPROCQUEUE] Отключаемся от GuildId={GuildId}", kv.Key);
-                            await kv.Value.Client.StopAsync();
-                        }
-                        catch (Exception ex)
-                        {
-                            _logger.LogWarning(ex, "[VOICEPROCQUEUE] Ошибка при отключении от GuildId={GuildId}", kv.Key);
-                        }
-
-                        _connections.TryRemove(kv.Key, out _);
+                        if (!_music.IsActiveInGuild(guildId))
+                            await _connections.DisconnectGuildSafeAsync(guildId);
                     }
                 }
             }
@@ -419,63 +355,6 @@ namespace CurlyBot.DiscordBot.Services
             return has;
         }
 
-        private async Task<IAudioClient> GetOrConnectAsync(IVoiceChannel channel)
-        {
-            if (_connections.TryGetValue(channel.GuildId, out var existing))
-            {
-                if (existing.Client.ConnectionState == ConnectionState.Connected &&
-                    existing.ChannelId == channel.Id)
-                {
-                    return existing.Client;
-                }
-
-                await DisconnectGuildSafeAsync(channel.GuildId);
-            }
-
-            _logger.LogInformation(
-                "[VOICECONNECT] Подключаемся к каналу {Channel} ({ChannelId}) сервера {GuildId}",
-                channel.Name,
-                channel.Id,
-                channel.GuildId);
-
-            IAudioClient client;
-            try
-            {
-                client = await channel.ConnectAsync(selfDeaf: true)
-                    .WaitAsync(TimeSpan.FromSeconds(_connectTimeoutSeconds));
-            }
-            catch (TimeoutException)
-            {
-                _logger.LogError(
-                    "[VOICECONNECT] Подключение к каналу {Channel} не завершилось за {Timeout} сек.",
-                    channel.Name,
-                    _connectTimeoutSeconds);
-                throw;
-            }
-
-            _connections[channel.GuildId] = (client, channel.Id);
-            _logger.LogInformation(
-                "[VOICECONNECT] Подключение к каналу {Channel} установлено (состояние {State})",
-                channel.Name,
-                client.ConnectionState);
-            return client;
-        }
-
-        private async Task DisconnectGuildSafeAsync(ulong guildId)
-        {
-            if (!_connections.TryRemove(guildId, out var existing))
-                return;
-
-            try
-            {
-                await existing.Client.StopAsync();
-            }
-            catch (Exception ex)
-            {
-                _logger.LogDebug(ex, "[VOICECONNECT] Ошибка отключения от сервера {GuildId}", guildId);
-            }
-        }
-
         private async Task PlayToVoiceChannelAsync(VoiceQueueItem item)
         {
             var channel = item.Channel!;
@@ -497,452 +376,61 @@ namespace CurlyBot.DiscordBot.Services
                 return;
             }
 
-            IAudioClient audioClient;
+            // Музыка в этом сервере временно ставится на паузу: бот может уйти
+            // в другой канал на приветствие или /talk, а затем вернуться и продолжить.
+            var suspension = await _music.SuspendForVoiceAsync(channel.GuildId);
             try
             {
-                audioClient = await GetOrConnectAsync(channel);
-            }
-            catch (Exception ex)
-            {
-                _logger.LogError(ex, "[VOICEPLAY] Не удалось подключиться к каналу {Channel}", channel.Name);
-                await FallbackToDmAsync(item, speech);
-                return;
-            }
-
-            try
-            {
-                await StreamSpeechAsync(audioClient, speech.WavPath);
-                _logger.LogInformation(
-                    "[VOICEPLAY] Озвучка воспроизведена в канале {Channel} (состояние {State})",
-                    channel.Name,
-                    audioClient.ConnectionState);
-
-                if (!ChannelHasRealUsers(channel))
-                    await DisconnectGuildSafeAsync(channel.GuildId);
-            }
-            catch (Exception ex)
-            {
-                _logger.LogError(ex, "[VOICEPLAY] Ошибка воспроизведения в канале {Channel}", channel.Name);
-                // Сбрасываем сломанное голосовое соединение, чтобы следующая задача
-                // начиналась с чистого подключения.
-                await DisconnectGuildSafeAsync(channel.GuildId);
-                await FallbackToDmAsync(item, speech);
-                return;
-            }
-
-            // Как в Telegram: после успешной озвучки в канале дублируем её отправителю в ЛС.
-            if (item.Sender is { } sender)
-            {
-                await HandleDmItemAsync(
-                    new VoiceQueueItem
-                    {
-                        DmUser = sender,
-                        Text = item.Text,
-                        Voice = item.Voice,
-                        ForceDM = true,
-                        Sender = sender,
-                        Recipient = item.Recipient ?? sender
-                    },
-                    speech);
-            }
-        }
-
-        // ================================
-        //  ВОСПРОИЗВЕДЕНИЕ МУЗЫКИ
-        // ================================
-        private async Task HandleMusicItemAsync(VoiceQueueItem item)
-        {
-            if (item.Channel is null || item.MusicTracks is not { Count: > 0 } tracks)
-                return;
-
-            var channel = item.Channel;
-
-            if (!HasRealListeners(channel))
-            {
-                await AnnounceMusicAsync(item, "В голосовом канале нет слушателей — воспроизведение отменено.");
-                return;
-            }
-
-            IAudioClient audioClient;
-            try
-            {
-                audioClient = await GetOrConnectAsync(channel);
-            }
-            catch (Exception ex)
-            {
-                _logger.LogError(ex, "[VOICEMUSIC] Не удалось подключиться к каналу {Channel}", channel.Name);
-                await AnnounceMusicAsync(item, $"Не удалось подключиться к голосовому каналу **{channel.Name}**.");
-                return;
-            }
-
-            _logger.LogInformation(
-                "[VOICEMUSIC] Начинаем воспроизведение: channel={Channel}, tracks={Count}, requester={Requester}, playlist={Playlist}",
-                channel.Name,
-                tracks.Count,
-                item.RequesterName ?? "<unknown>",
-                item.PlaylistTitle ?? "<unknown>");
-
-            for (var i = 0; i < tracks.Count; i++)
-            {
-                if (!HasRealListeners(channel))
-                {
-                    await AnnounceMusicAsync(item, "В голосовом канале не осталось слушателей — воспроизведение остановлено.");
-                    break;
-                }
-
-                var track = tracks[i];
-                _logger.LogInformation(
-                    "[VOICEMUSIC] Трек {Index}/{Total}: {Title} ({Url})",
-                    i + 1,
-                    tracks.Count,
-                    track.Title,
-                    track.Url);
-
-                await AnnounceMusicAsync(item, FormatNowPlaying(i + 1, tracks.Count, track));
-
+                IAudioClient audioClient;
                 try
                 {
-                    var completed = await StreamMusicAsync(audioClient, track.Url, channel, CancellationToken.None);
-                    if (!completed)
-                    {
-                        await AnnounceMusicAsync(item, "В голосовом канале не осталось слушателей — воспроизведение остановлено.");
-                        break;
-                    }
+                    audioClient = await _connections.GetOrConnectAsync(channel);
                 }
                 catch (Exception ex)
                 {
-                    _logger.LogWarning(
-                        ex,
-                        "[VOICEMUSIC] Ошибка воспроизведения трека {Title} ({Url})",
-                        track.Title,
-                        track.Url);
-
-                    await AnnounceMusicAsync(
-                        item,
-                        $"⚠ Не удалось воспроизвести трек **{EscapeMarkdown(track.Title)}**: {EscapeMarkdown(ex.Message)}");
-
-                    if (audioClient.ConnectionState != ConnectionState.Connected)
-                    {
-                        await DisconnectGuildSafeAsync(channel.GuildId);
-                        break;
-                    }
+                    _logger.LogError(ex, "[VOICEPLAY] Не удалось подключиться к каналу {Channel}", channel.Name);
+                    await FallbackToDmAsync(item, speech);
+                    return;
                 }
-            }
 
-            _logger.LogInformation(
-                "[VOICEMUSIC] Воспроизведение завершено: channel={Channel}, playlist={Playlist}",
-                channel.Name,
-                item.PlaylistTitle ?? "<unknown>");
-        }
-
-        private async Task<bool> StreamMusicAsync(
-            IAudioClient audioClient,
-            string trackUrl,
-            IVoiceChannel channel,
-            CancellationToken cancellationToken)
-        {
-            // yt-dlp качает аудио в stdout (сам обходит ограничения YouTube), а ffmpeg
-            // декодирует поток в PCM для Discord.
-            var ytInfo = new ProcessStartInfo
-            {
-                FileName = _ytDlpPath,
-                UseShellExecute = false,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                CreateNoWindow = true
-            };
-            ytInfo.ArgumentList.Add("--no-playlist");
-            ytInfo.ArgumentList.Add("--no-warnings");
-            ytInfo.ArgumentList.Add("--no-progress");
-            ytInfo.ArgumentList.Add("-f");
-            ytInfo.ArgumentList.Add("bestaudio/best");
-            ytInfo.ArgumentList.Add("-o");
-            ytInfo.ArgumentList.Add("-");
-            ytInfo.ArgumentList.Add(trackUrl);
-
-            var ffmpegInfo = new ProcessStartInfo
-            {
-                FileName = "ffmpeg",
-                UseShellExecute = false,
-                RedirectStandardInput = true,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                CreateNoWindow = true
-            };
-            ffmpegInfo.ArgumentList.Add("-hide_banner");
-            ffmpegInfo.ArgumentList.Add("-loglevel");
-            ffmpegInfo.ArgumentList.Add("error");
-            ffmpegInfo.ArgumentList.Add("-i");
-            ffmpegInfo.ArgumentList.Add("pipe:0");
-            ffmpegInfo.ArgumentList.Add("-vn");
-            ffmpegInfo.ArgumentList.Add("-ac");
-            ffmpegInfo.ArgumentList.Add("2");
-            ffmpegInfo.ArgumentList.Add("-f");
-            ffmpegInfo.ArgumentList.Add("s16le");
-            ffmpegInfo.ArgumentList.Add("-ar");
-            ffmpegInfo.ArgumentList.Add("48000");
-            ffmpegInfo.ArgumentList.Add("pipe:1");
-
-            Process? ytDlp = null;
-            Process? ffmpeg = null;
-            Task<string>? ytErrTask = null;
-            Task<string>? ffErrTask = null;
-            Task? pipeTask = null;
-            var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            try
-            {
-                ytDlp = Process.Start(ytInfo)
-                       ?? throw new InvalidOperationException("Не удалось запустить yt-dlp");
-                ytErrTask = ytDlp.StandardError.ReadToEndAsync(CancellationToken.None);
-
-                ffmpeg = Process.Start(ffmpegInfo)
-                         ?? throw new InvalidOperationException("Не удалось запустить ffmpeg");
-                ffErrTask = ffmpeg.StandardError.ReadToEndAsync(CancellationToken.None);
-
-                timeoutCts.CancelAfter(TimeSpan.FromSeconds(_musicStartTimeoutSeconds));
-
-                var ytStdout = ytDlp.StandardOutput.BaseStream;
-                var ffStdin = ffmpeg.StandardInput.BaseStream;
-                pipeTask = Task.Run(async () =>
+                try
                 {
-                    try
-                    {
-                        await ytStdout.CopyToAsync(ffStdin, timeoutCts.Token);
-                    }
-                    catch (IOException)
-                    {
-                        // ffmpeg мог завершиться раньше (например, при ошибке входных данных).
-                    }
-                    catch (ObjectDisposedException)
-                    {
-                        // Процесс уже остановлен.
-                    }
-                    catch (OperationCanceledException)
-                    {
-                        // Таймаут или отмена — обрабатывается основным потоком.
-                    }
-                    finally
-                    {
-                        try
+                    await StreamSpeechAsync(audioClient, speech.WavPath);
+                    _logger.LogInformation(
+                        "[VOICEPLAY] Озвучка воспроизведена в канале {Channel} (состояние {State})",
+                        channel.Name,
+                        audioClient.ConnectionState);
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogError(ex, "[VOICEPLAY] Ошибка воспроизведения в канале {Channel}", channel.Name);
+                    // Сбрасываем сломанное голосовое соединение, чтобы следующая задача
+                    // начиналась с чистого подключения.
+                    await _connections.DisconnectGuildSafeAsync(channel.GuildId);
+                    await FallbackToDmAsync(item, speech);
+                    return;
+                }
+
+                // Как в Telegram: после успешной озвучки в канале дублируем её отправителю в ЛС.
+                if (item.Sender is { } sender)
+                {
+                    await HandleDmItemAsync(
+                        new VoiceQueueItem
                         {
-                            ffmpeg.StandardInput.Close();
-                        }
-                        catch
-                        {
-                            // ignored
-                        }
-                    }
-                });
-
-                using var output = ffmpeg.StandardOutput.BaseStream;
-                using var discord = audioClient.CreatePCMStream(
-                    AudioApplication.Music,
-                    bufferMillis: _playbackBufferMs);
-
-                var buffer = new byte[16 * 1024];
-                var chunks = 0;
-                var gotAudio = false;
-                while (true)
-                {
-                    var read = await output.ReadAsync(buffer.AsMemory(0, buffer.Length), timeoutCts.Token);
-                    if (read == 0)
-                        break;
-
-                    if (!gotAudio)
-                    {
-                        gotAudio = true;
-                        // Поток пошёл — теперь ограничиваем время всего трека, а не только старта.
-                        timeoutCts.CancelAfter(TimeSpan.FromSeconds(_musicTrackTimeoutSeconds));
-                    }
-
-                    await discord.WriteAsync(buffer.AsMemory(0, read), timeoutCts.Token);
-
-                    chunks++;
-                    if (chunks % 50 == 0 && !HasRealListeners(channel))
-                    {
-                        _logger.LogInformation("[VOICEMUSIC] Слушатели покинули канал {Channel}, трек остановлен", channel.Name);
-                        return false;
-                    }
+                            DmUser = sender,
+                            Text = item.Text,
+                            Voice = item.Voice,
+                            ForceDM = true,
+                            Sender = sender,
+                            Recipient = item.Recipient ?? sender
+                        },
+                        speech);
                 }
-
-                await discord.FlushAsync(timeoutCts.Token);
-                if (pipeTask is not null)
-                    await pipeTask;
-                await ytDlp.WaitForExitAsync(CancellationToken.None);
-                await ffmpeg.WaitForExitAsync(CancellationToken.None);
-
-                var ytErr = ytErrTask is not null ? await ytErrTask : string.Empty;
-                var ffErr = ffErrTask is not null ? await ffErrTask : string.Empty;
-
-                if (ffmpeg.ExitCode != 0 && !string.IsNullOrWhiteSpace(ffErr))
-                {
-                    var ffLine = ShortenError(ffErr);
-                    throw new InvalidOperationException($"ffmpeg: {ffLine}");
-                }
-
-                if (ytDlp.ExitCode != 0)
-                {
-                    _logger.LogWarning(
-                        "[VOICEMUSIC] yt-dlp завершился с кодом {ExitCode} для {Url}: {Error}",
-                        ytDlp.ExitCode,
-                        trackUrl,
-                        ytErr.Trim());
-                    throw new InvalidOperationException(DescribeYtDlpError(ytErr));
-                }
-
-                if (!gotAudio)
-                {
-                    var detail = !string.IsNullOrWhiteSpace(ffErr) ? ShortenError(ffErr) : "пустой аудиопоток";
-                    throw new InvalidOperationException($"Не удалось получить аудио: {detail}");
-                }
-
-                return true;
-            }
-            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
-            {
-                throw new TimeoutException(
-                    $"Воспроизведение трека не уложилось в лимит времени (старт {_musicStartTimeoutSeconds} сек., трек {_musicTrackTimeoutSeconds} сек.).");
             }
             finally
             {
-                try
-                {
-                    timeoutCts.Cancel();
-                }
-                catch
-                {
-                    // ignored
-                }
-
-                KillProcessSafe(ytDlp);
-                KillProcessSafe(ffmpeg);
-                if (pipeTask is not null)
-                {
-                    try
-                    {
-                        await pipeTask;
-                    }
-                    catch
-                    {
-                        // ignored
-                    }
-                }
-
-                if (ytErrTask is not null)
-                {
-                    try
-                    {
-                        var stderr = await ytErrTask;
-                        if (!string.IsNullOrWhiteSpace(stderr))
-                            _logger.LogDebug("[VOICEMUSIC] yt-dlp: {Stderr}", stderr);
-                    }
-                    catch
-                    {
-                        // ignored
-                    }
-                }
-
-                if (ffErrTask is not null)
-                {
-                    try
-                    {
-                        var stderr = await ffErrTask;
-                        if (!string.IsNullOrWhiteSpace(stderr))
-                            _logger.LogDebug("[VOICEMUSIC] ffmpeg: {Stderr}", stderr);
-                    }
-                    catch
-                    {
-                        // ignored
-                    }
-                }
-
-                ytDlp?.Dispose();
-                ffmpeg?.Dispose();
-                timeoutCts.Dispose();
+                await _music.ResumeAfterVoiceAsync(suspension);
             }
-        }
-
-        private static void KillProcessSafe(Process? process)
-        {
-            if (process is null)
-                return;
-
-            try
-            {
-                if (!process.HasExited)
-                    process.Kill(entireProcessTree: true);
-            }
-            catch
-            {
-                // ignored
-            }
-        }
-
-        private static string ShortenError(string? error)
-        {
-            var line = error?
-                .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-                .LastOrDefault() ?? string.Empty;
-            return line.Length > 300 ? line[..300] + "…" : line;
-        }
-
-        private static string DescribeYtDlpError(string? stderr)
-        {
-            var text = stderr ?? string.Empty;
-            var line = text
-                .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-                .FirstOrDefault(l => l.Contains("ERROR", StringComparison.OrdinalIgnoreCase))
-                ?? ShortenError(text);
-            if (string.IsNullOrWhiteSpace(line))
-                return "yt-dlp не смог получить аудиопоток.";
-            return line.Length > 300 ? line[..300] + "…" : line;
-        }
-
-        private static bool HasRealListeners(IVoiceChannel channel)
-            => channel is not SocketVoiceChannel vc || vc.Users.Any(u => !u.IsBot);
-
-        private async Task AnnounceMusicAsync(VoiceQueueItem item, string message)
-        {
-            if (item.AnnounceChannel is null)
-                return;
-
-            try
-            {
-                await item.AnnounceChannel.SendMessageAsync(message);
-            }
-            catch (Exception ex)
-            {
-                _logger.LogDebug(ex, "[VOICEMUSIC] Не удалось отправить сообщение о музыке");
-            }
-        }
-
-        private static string FormatNowPlaying(int index, int total, MusicTrack track)
-        {
-            var title = EscapeMarkdown(track.Title);
-            var author = string.IsNullOrWhiteSpace(track.Author) ? string.Empty : $" — {EscapeMarkdown(track.Author)}";
-            var duration = track.Duration is { } d
-                ? $" [{FormatDuration(d)}]"
-                : string.Empty;
-            return $"▶ Сейчас играет ({index}/{total}): **{title}**{author}{duration}\n<{track.Url}>";
-        }
-
-        private static string FormatDuration(TimeSpan duration)
-            => duration.TotalHours >= 1
-                ? $"{(int)duration.TotalHours}:{duration.Minutes:D2}:{duration.Seconds:D2}"
-                : $"{duration.Minutes}:{duration.Seconds:D2}";
-
-        private static string EscapeMarkdown(string? value)
-        {
-            var text = string.IsNullOrWhiteSpace(value) ? "Без названия" : value;
-            var builder = new StringBuilder(text.Length);
-            foreach (var ch in text)
-            {
-                if (ch is '*' or '_' or '~' or '`' or '|' or '>' or '#' or '[' or ']' or '(' or ')' or '\\')
-                    builder.Append('\\');
-                builder.Append(ch);
-            }
-
-            return builder.ToString();
         }
 
         private async Task StreamSpeechAsync(IAudioClient audioClient, string wavPath)

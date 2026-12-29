@@ -3,7 +3,6 @@ using CurlyBot.Clients;
 using CurlyBot.Contracts;
 using CurlyBot.Contracts.Identity;
 using CurlyBot.Contracts.Music;
-using CurlyBot.DiscordBot.Interfaces;
 using CurlyBot.DiscordBot.Services;
 using Discord;
 using Discord.Interactions;
@@ -18,26 +17,28 @@ namespace CurlyBot.DiscordBot.Commands;
 /// </summary>
 public class PlayThisModule : InteractionModuleBase<SocketInteractionContext>
 {
-    private readonly IVoiceQueue _voiceQueue;
+    private const string DefaultMusicChannelName = "Житьё-Бытьё";
+
+    private readonly MusicPlayerService _music;
     private readonly IdentityServiceClient _identity;
     private readonly IdentityUserResolver _userResolver;
     private readonly YouTubeMusicResolver _musicResolver;
     private readonly ILogger<PlayThisModule> _logger;
 
     /// <summary>Создаёт модуль команды воспроизведения музыки.</summary>
-    /// <param name="voiceQueue">Очередь голосовых задач и музыкального воспроизведения.</param>
+    /// <param name="music">Сервис музыкального воспроизведения.</param>
     /// <param name="identity">Клиент IdentityService для поиска пользователей.</param>
     /// <param name="userResolver">Общий поиск пользователя по запросу (как в /talk).</param>
     /// <param name="musicResolver">Сервис разбора ссылок YouTube через yt-dlp.</param>
     /// <param name="logger">Журнал бота.</param>
     public PlayThisModule(
-        IVoiceQueue voiceQueue,
+        MusicPlayerService music,
         IdentityServiceClient identity,
         IdentityUserResolver userResolver,
         YouTubeMusicResolver musicResolver,
         ILogger<PlayThisModule> logger)
     {
-        _voiceQueue = voiceQueue;
+        _music = music;
         _identity = identity;
         _userResolver = userResolver;
         _musicResolver = musicResolver;
@@ -48,6 +49,12 @@ public class PlayThisModule : InteractionModuleBase<SocketInteractionContext>
     /// <param name="audiolink">Ссылка YouTube на видео, аудио или плейлист.</param>
     /// <param name="randomPlay">
     ///     Перемешивать ли треки плейлиста; по умолчанию <c>true</c>.
+    /// </param>
+    /// <param name="playNow">
+    ///     Воспроизвести сейчас: плавно свести текущий звук в ноль и сразу запустить новый трек.
+    /// </param>
+    /// <param name="playNext">
+    ///     Воспроизвести следом за играющей: поставить трек следующим после текущего.
     /// </param>
     /// <param name="mainUser">
     ///     Пользователь, в чьём голосовом канале играть (как параметр <c>user</c> в <c>/talk</c>);
@@ -60,6 +67,10 @@ public class PlayThisModule : InteractionModuleBase<SocketInteractionContext>
         string audiolink,
         [Summary("random_play", "Перемешивать треки плейлиста (по умолчанию true)")]
         bool randomPlay = true,
+        [Summary("play_now", "Воспроизвести сейчас: плавно свести текущий звук в ноль и запустить новый трек")]
+        bool playNow = false,
+        [Summary("play_next", "Воспроизвести следом за играющей: поставить трек следующими в очереди")]
+        bool playNext = false,
         [Summary("main_user", "Пользователь, в чьём голосовом канале играть (по умолчанию вы)")]
         [Autocomplete(typeof(TalkAutocompleteHandler))]
         string? mainUser = null)
@@ -132,16 +143,26 @@ public class PlayThisModule : InteractionModuleBase<SocketInteractionContext>
         }
 
         // Приоритет — голосовой канал указанного пользователя, затем канал отправителя.
+        // Если никого из них нет в голосе, используется канал по умолчанию «Житьё-Бытьё».
         var channel = targetMember?.VoiceChannel ?? caller.VoiceChannel;
         var targetInVoice = targetMember?.VoiceChannel is not null;
+        var fallbackChannelUsed = false;
 
         if (channel is null)
         {
-            var message = !string.IsNullOrWhiteSpace(mainUser)
-                ? $"Ни вы (**{caller.DisplayName}**), ни **{targetDisplayName ?? mainUser}** не находитесь в голосовом канале. Подключитесь к голосовому каналу и повторите команду."
-                : "Вы не находитесь в голосовом канале. Подключитесь к голосовому каналу и повторите команду.";
-            await FollowupAsync(message, ephemeral: true);
-            return;
+            channel = Context.Guild.VoiceChannels.FirstOrDefault(
+                c => c.Name.Equals(DefaultMusicChannelName, StringComparison.OrdinalIgnoreCase));
+
+            if (channel is null)
+            {
+                var message = !string.IsNullOrWhiteSpace(mainUser)
+                    ? $"Ни вы (**{caller.DisplayName}**), ни **{targetDisplayName ?? mainUser}** не находитесь в голосовом канале, а резервный канал «{DefaultMusicChannelName}» не найден. Подключитесь к голосовому каналу и повторите команду."
+                    : $"Вы не находитесь в голосовом канале, а резервный канал «{DefaultMusicChannelName}» не найден. Подключитесь к голосовому каналу и повторите команду.";
+                await FollowupAsync(message, ephemeral: true);
+                return;
+            }
+
+            fallbackChannelUsed = true;
         }
 
         MusicPlaylist playlist;
@@ -166,15 +187,28 @@ public class PlayThisModule : InteractionModuleBase<SocketInteractionContext>
             ? MusicPlaylistOrder.Shuffle(playlist.Tracks)
             : playlist.Tracks;
 
-        await _voiceQueue.EnqueueMusicAsync(
+        var mode = playNow
+            ? MusicEnqueueMode.PlayNow
+            : playNext
+                ? MusicEnqueueMode.PlayNext
+                : MusicEnqueueMode.Append;
+
+        var result = await _music.EnqueueAsync(
             channel,
             tracks,
             Context.Channel,
             caller.DisplayName,
-            playlist.Title);
+            playlist.Title,
+            mode);
+
+        if (!result.Ok)
+        {
+            await FollowupAsync(result.Message, ephemeral: true);
+            return;
+        }
 
         _logger.LogInformation(
-            "[PLAYTHIS] Caller={Caller}({CallerId}), Target={Target}, Channel={Channel}, Link={Link}, Playlist={IsPlaylist}, Tracks={Count}, Random={Random}",
+            "[PLAYTHIS] Caller={Caller}({CallerId}), Target={Target}, Channel={Channel}, Link={Link}, Playlist={IsPlaylist}, Tracks={Count}, Random={Random}, Mode={Mode}, FallbackChannel={Fallback}",
             caller.DisplayName,
             caller.Id,
             targetDisplayName ?? caller.DisplayName,
@@ -182,12 +216,25 @@ public class PlayThisModule : InteractionModuleBase<SocketInteractionContext>
             normalizedLink,
             playlist.IsPlaylist,
             tracks.Count,
-            randomPlay);
+            randomPlay,
+            mode,
+            fallbackChannelUsed);
 
         var response = new StringBuilder();
         response.Append(playlist.IsPlaylist ? "▶ Плейлист " : "▶ Трек ");
-        response.Append("**").Append(EscapeMarkdown(playlist.Title)).Append("** поставлен в очередь в канал ");
-        response.Append("**").Append(channel.Name).Append("**.");
+        response.Append("**").Append(EscapeMarkdown(playlist.Title)).Append("** ");
+        response.Append(mode switch
+        {
+            MusicEnqueueMode.PlayNow => "запускается сейчас (плавное затухание текущего звука)",
+            MusicEnqueueMode.PlayNext => "поставлен следом за текущим треком",
+            _ => "поставлен в очередь"
+        });
+        response.Append(" в канал **").Append(channel.Name).Append("**");
+
+        if (fallbackChannelUsed)
+            response.Append(" (канал по умолчанию: вы и указанный пользователь не в голосовом канале)");
+
+        response.Append('.');
 
         if (playlist.IsPlaylist)
         {

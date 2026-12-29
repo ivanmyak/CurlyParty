@@ -1,4 +1,3 @@
-using CurlyBot.Contracts.Music;
 using Discord;
 using Discord.WebSocket;
 using System;
@@ -53,21 +52,5 @@ namespace CurlyBot.DiscordBot.Interfaces
         /// <param name="voice">выбранный голос TTS (null — голос по умолчанию)</param>
         Task EnqueueDirectMessageAsync(SocketUser sender, string text, bool forceDM = false,
     SocketUser? recipient = null, string? voice = null);
-
-        /// <summary>
-        ///     Ставит в очередь воспроизведение музыкальных треков YouTube в голосовом канале.
-        ///     Треки играют последовательно в общем голосовом потоке бота.
-        /// </summary>
-        /// <param name="channel">Голосовой канал, в котором нужно играть музыку.</param>
-        /// <param name="tracks">Упорядоченный список треков (уже с учётом перемешивания).</param>
-        /// <param name="announceChannel">Текстовый канал для уведомлений «сейчас играет»; может быть null.</param>
-        /// <param name="requesterName">Имя пользователя, запустившего воспроизведение.</param>
-        /// <param name="playlistTitle">Название ролика или плейлиста.</param>
-        Task EnqueueMusicAsync(
-            IVoiceChannel channel,
-            IReadOnlyList<MusicTrack> tracks,
-            IMessageChannel? announceChannel = null,
-            string? requesterName = null,
-            string? playlistTitle = null);
     }
 }

@@ -85,6 +85,9 @@ internal class Program
                 services.AddSingleton(new TtsVoiceCatalog(context.Configuration["Tts:ModelsPath"]));
                 services.AddSingleton<IdentityUserResolver>();
                 services.AddSingleton<YouTubeMusicResolver>();
+                services.AddSingleton<VoiceConnectionManager>();
+                services.AddSingleton<MusicPlayerService>();
+                services.AddSingleton<BotVoiceMoveHandler>();
                 services.AddSingleton<MoveUserManager>();
                 services.AddSingleton<LoggingService>();
                 services.AddSingleton<LinkInteractionHandler>();
@@ -111,6 +114,9 @@ internal class Program
         var config = host.Services.GetRequiredService<IConfiguration>();
         var linkHandler = host.Services.GetRequiredService<LinkInteractionHandler>();
 
+        host.Services.GetRequiredService<VoiceConnectionManager>();
+        host.Services.GetRequiredService<MusicPlayerService>();
+        host.Services.GetRequiredService<BotVoiceMoveHandler>();
         host.Services.GetRequiredService<MoveUserManager>();
         host.Services.GetRequiredService<LoggingService>();
         host.Services.GetRequiredService<DiscordBacklogService>();
