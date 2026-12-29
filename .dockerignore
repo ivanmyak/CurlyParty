@@ -22,7 +22,7 @@
 **/secrets.dev.yaml
 **/values.dev.yaml
 **/env.env
-/CurlyBot.DiscordBot/Data/tts-records
+/CurlyBot.DiscordBot/Data
 /models
 /lavalink
 LICENSE

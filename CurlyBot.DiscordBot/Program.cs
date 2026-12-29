@@ -83,6 +83,8 @@ internal class Program
                     RabbitTopology.DeliveryRoutingKey(Platforms.Discord));
 
                 services.AddSingleton(new TtsVoiceCatalog(context.Configuration["Tts:ModelsPath"]));
+                services.AddSingleton<IdentityUserResolver>();
+                services.AddSingleton<YouTubeMusicResolver>();
                 services.AddSingleton<MoveUserManager>();
                 services.AddSingleton<LoggingService>();
                 services.AddSingleton<LinkInteractionHandler>();

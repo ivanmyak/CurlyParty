@@ -18,6 +18,7 @@ namespace CurlyBot.DiscordBot.Commands
         private readonly IVoiceQueue _voiceQueue;
         private readonly IVoiceTemplate _templates;
         private readonly IdentityServiceClient _identity;
+        private readonly IdentityUserResolver _userResolver;
         private readonly SpeechSynthesisClient _speech;
         private readonly CrossPlatformDeliveryClient _delivery;
         private readonly TtsVoiceCatalog _voices;
@@ -29,6 +30,7 @@ namespace CurlyBot.DiscordBot.Commands
         /// <param name="voiceQueue">Очередь озвучки голосовых каналов и личных сообщений.</param>
         /// <param name="templates">Сервис форматирования текста перед озвучкой.</param>
         /// <param name="identity">Клиент IdentityService.</param>
+        /// <param name="userResolver">Общий поиск пользователя по запросу (как в /talk).</param>
         /// <param name="speech">Клиент синтеза речи.</param>
         /// <param name="delivery">Клиент кросс-платформенной доставки.</param>
         /// <param name="voices">Каталог установленных голосов TTS.</param>
@@ -38,6 +40,7 @@ namespace CurlyBot.DiscordBot.Commands
             IVoiceQueue voiceQueue,
             IVoiceTemplate templates,
             IdentityServiceClient identity,
+            IdentityUserResolver userResolver,
             SpeechSynthesisClient speech,
             CrossPlatformDeliveryClient delivery,
             TtsVoiceCatalog voices,
@@ -46,6 +49,7 @@ namespace CurlyBot.DiscordBot.Commands
             _voiceQueue = voiceQueue;
             _templates = templates;
             _identity = identity;
+            _userResolver = userResolver;
             _speech = speech;
             _delivery = delivery;
             _voices = voices;
@@ -120,7 +124,12 @@ namespace CurlyBot.DiscordBot.Commands
                 return;
             }
 
-            var (target, profile, resolveError) = await ResolveTargetAsync(user, caller, callerAccount);
+            var (target, profile, resolveError) = await _userResolver.ResolveAsync(
+                user,
+                Context.Guild,
+                Context.Client,
+                caller,
+                callerAccount);
             if (target == null || profile == null)
             {
                 await RespondAsync(resolveError ?? "Не удалось определить получателя.", ephemeral: true);
@@ -321,127 +330,5 @@ namespace CurlyBot.DiscordBot.Commands
             }
         }
 
-        private async Task<(AccountDto? Target, ProfileDto? Profile, string? Error)> ResolveTargetAsync(
-            string? query,
-            SocketGuildUser caller,
-            AccountDto callerAccount)
-        {
-            if (string.IsNullOrWhiteSpace(query))
-            {
-                var selfProfile = await _identity.GetProfileAsync(
-                    callerAccount.Platform,
-                    callerAccount.ExternalId);
-
-                return (callerAccount, selfProfile ?? new ProfileDto(callerAccount, Array.Empty<AccountDto>()), null);
-            }
-
-            FindAccountsResponse found;
-            try
-            {
-                found = await _identity.FindAccountsAsync(query);
-            }
-            catch (Exception ex)
-            {
-                _logger.LogError(ex, "[TALK] Ошибка поиска пользователя по запросу {Query}", query);
-                return (null, null, "Сервис пользователей временно недоступен. Попробуйте позже.");
-            }
-
-            // Явно указанную платформу (telegram:, упоминание, ссылка) не подменяем
-            // предпочтением текущего сервиса.
-            var explicitPlatform = AccountQuery.DetectExplicitPlatform(query);
-            var candidates = explicitPlatform is null
-                ? found.Accounts
-                : found.Accounts
-                    .Where(x => string.Equals(x.Platform, explicitPlatform, StringComparison.OrdinalIgnoreCase))
-                    .ToArray();
-
-            var people = AccountPeople.Group(candidates);
-
-            if (people.Count == 0)
-            {
-                var fallback = await ResolveGuildMemberAsync(query);
-                if (fallback.Error != null)
-                    return (null, null, fallback.Error);
-
-                if (fallback.Account != null)
-                {
-                    var fallbackProfile = await _identity.GetProfileAsync(
-                        fallback.Account.Platform,
-                        fallback.Account.ExternalId);
-
-                    return (fallback.Account, fallbackProfile ?? new ProfileDto(fallback.Account, Array.Empty<AccountDto>()), null);
-                }
-
-                return (null, null,
-                    $"Пользователь «{query}» не найден. Укажите @username из базы, упоминание Discord или @telegram-аккаунт.");
-            }
-
-            if (people.Count > 1)
-            {
-                var variants = string.Join(", ", people.Select(person => AccountPeople.Describe(person)));
-                return (null, null, $"Найдено несколько человек: {variants}. Уточните платформу или укажите ID/ссылку.");
-            }
-
-            // Связанные аккаунты считаются одним человеком: отвечаем в текущий сервис.
-            var target = AccountPeople.Representative(people[0], explicitPlatform ?? Platforms.Discord);
-            var profile = await _identity.GetProfileAsync(target.Platform, target.ExternalId)
-                          ?? new ProfileDto(target, Array.Empty<AccountDto>());
-
-            return (target, profile, null);
-        }
-
-        private async Task<(AccountDto? Account, string? Error)> ResolveGuildMemberAsync(string query)
-        {
-            var parsed = AccountQuery.Parse(Platforms.Discord, query);
-
-            // Значение из автодополнения: discord:<id>. Участник мог ещё не писать боту,
-            // поэтому регистрируем его в IdentityService по данным Discord.
-            if (parsed.Platform == Platforms.Discord &&
-                parsed.Kind == AccountQueryKind.ExternalId &&
-                ulong.TryParse(parsed.Value, out var userId))
-            {
-                var byId = Context.Guild.GetUser(userId)
-                           ?? await Context.Client.GetUserAsync(
-                               userId,
-                               new RequestOptions { RetryMode = RetryMode.AlwaysRetry }) as SocketUser;
-
-                if (byId is null)
-                    return (null, null);
-
-                var byIdAccount = await _identity.UpsertAccountAsync(
-                    Platforms.Discord,
-                    byId.Id.ToString(),
-                    byId.Username,
-                    (byId as SocketGuildUser)?.DisplayName ?? byId.GlobalName ?? byId.Username);
-
-                return (byIdAccount, null);
-            }
-
-            var normalized = AccountQuery.NormalizeUsername(query);
-
-            var matches = Context.Guild.Users
-                .Where(x =>
-                    string.Equals(x.Username.ToLowerInvariant(), normalized, StringComparison.Ordinal) ||
-                    string.Equals(x.DisplayName.ToLowerInvariant(), normalized, StringComparison.Ordinal))
-                .ToList();
-
-            if (matches.Count == 0)
-                return (null, null);
-
-            if (matches.Count > 1)
-            {
-                var variants = string.Join(", ", matches.Select(x => $"{x.DisplayName} ({x.Username})"));
-                return (null, $"Найдено несколько участников сервера: {variants}. Укажите @username точнее.");
-            }
-
-            var member = matches[0];
-            var account = await _identity.UpsertAccountAsync(
-                Platforms.Discord,
-                member.Id.ToString(),
-                member.Username,
-                member.DisplayName);
-
-            return (account, null);
-        }
     }
 }

@@ -235,6 +235,17 @@ Host=postgresdb;Port=5432;Database=curlypartydb;Username=curlyparty;Password=cur
   (автодополнение в Discord): `denis` (по умолчанию), `dmitri`, `irina`,
   `natasha`, `ruslan` и обученные голоса, например `curlyfox`; можно указать и
   файл модели `ru_RU-curlyfox-medium.onnx`.
+- `/play_this <audiolink> [random_play] [main_user]` — воспроизвести аудио из
+  ссылки YouTube (ролик или плейлист) в голосовом канале. `random_play`
+  (по умолчанию `true`) перемешивает треки плейлиста. `main_user` — пользователь,
+  чей голосовой канал приоритетен; разрешается по правилам `user` из `/talk`
+  (упоминание, `@username`, аккаунт из базы связок). Если указанного пользователя
+  нет в голосовом канале, берётся канал отправителя; если ни тот, ни другой не в
+  голосе — команда вернёт ошибку. Аудио извлекается через `yt-dlp` и
+  декодируется `ffmpeg`; видеотрансляция (Go Live) в Discord.Net не
+  поддерживается, поэтому воспроизводится только звук. Настройки лимитов и
+  таймаутов: `Music__MaxPlaylistItems` (100), `Music__StreamStartTimeoutSeconds`
+  (60), `Music__TrackTimeoutSeconds` (1800).
 - `/voice-record start|stop` — запись голосовых образцов участников голосового
   канала (только администратору, по умолчанию `curly_fox`). Бот подключается к
   каналу и пишет каждого участника в отдельный WAV в `Data/voice-samples/session_*`

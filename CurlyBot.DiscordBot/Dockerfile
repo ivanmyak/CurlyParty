@@ -6,7 +6,24 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     ffmpeg \
     libopus-dev \
     libsodium-dev \
+    curl \
+    ca-certificates \
+    unzip \
     && rm -rf /var/lib/apt/lists/*
+
+# yt-dlp для получения метаданных и аудиопотока YouTube; Deno — JS-рантайм для YouTube.
+RUN arch="$(dpkg --print-architecture)" \
+    && case "$arch" in \
+        amd64) yt_asset=yt-dlp_linux; deno_arch=x86_64 ;; \
+        arm64) yt_asset=yt-dlp_linux_aarch64; deno_arch=aarch64 ;; \
+        *) echo "Unsupported architecture: $arch" >&2; exit 1 ;; \
+    esac \
+    && curl -fsSL "https://github.com/yt-dlp/yt-dlp/releases/latest/download/${yt_asset}" -o /usr/local/bin/yt-dlp \
+    && chmod +x /usr/local/bin/yt-dlp \
+    && curl -fsSL "https://github.com/denoland/deno/releases/latest/download/deno-${deno_arch}-unknown-linux-gnu.zip" -o /tmp/deno.zip \
+    && unzip -o /tmp/deno.zip -d /usr/local/bin \
+    && rm /tmp/deno.zip \
+    && chmod +x /usr/local/bin/deno
 
 # Этот этап используется для сборки проекта службы
 FROM mcr.microsoft.com/dotnet/sdk:10.0 AS build
