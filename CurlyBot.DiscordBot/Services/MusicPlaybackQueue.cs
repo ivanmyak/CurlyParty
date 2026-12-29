@@ -226,6 +226,28 @@ public sealed class MusicPlaybackQueue
         Current = entry;
     }
 
+    /// <summary>
+    ///     Восстанавливает состояние очереди из сохранённых данных.
+    /// </summary>
+    /// <param name="history">История воспроизведения (от старых к новым).</param>
+    /// <param name="current">Текущий трек.</param>
+    /// <param name="upcoming">Очередь следующих треков.</param>
+    public void Restore(
+        IEnumerable<MusicQueueEntry> history,
+        MusicQueueEntry? current,
+        IEnumerable<MusicQueueEntry> upcoming)
+    {
+        _history.Clear();
+        foreach (var entry in history)
+            AddToHistory(entry);
+
+        Current = current;
+
+        _upcoming.Clear();
+        foreach (var entry in upcoming)
+            _upcoming.AddLast(entry);
+    }
+
     private void AddToHistory(MusicQueueEntry entry)
     {
         _history.Add(entry);

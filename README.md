@@ -222,6 +222,7 @@ Host=postgresdb;Port=5432;Database=curlypartydb;Username=curlyparty;Password=cur
 | `VoiceSettings__MaxTextLength` | Максимальная длина текста для Discord |
 | `Music__FadeOutMilliseconds` | Длительность плавного затухания при `/play_this` с `play_now` (1500) |
 | `Music__SuspendTimeoutSeconds` | Сколько ждать остановки музыкального потока перед озвучкой (10) |
+| `Music__StatePath` | Файл сохранения музыкальной очереди (`Data/music-queue.json`) |
 | `Telegram__MaxTextLength` | Максимальная длина текста для Telegram |
 
 ## Команды
@@ -252,7 +253,11 @@ Host=postgresdb;Port=5432;Database=curlypartydb;Username=curlyparty;Password=cur
   воспроизводится только звук. Настройки лимитов и таймаутов:
   `Music__MaxPlaylistItems` (100), `Music__StreamStartTimeoutSeconds` (60),
   `Music__TrackTimeoutSeconds` (1800), `Music__FadeOutMilliseconds` (1500),
-  `Music__SuspendTimeoutSeconds` (10).
+  `Music__SuspendTimeoutSeconds` (10), `Music__StatePath` (`Data/music-queue.json`).
+  Очередь, текущий трек, история и состояние сохраняются в этот JSON-файл после
+  каждого изменения и восстанавливаются после перезапуска бота или контейнера;
+  в compose каталог `Data` смонтирован с хоста, поэтому очередь переживает и
+  пересоздание контейнера.
 - `/play_list` — показать текущий трек, состояние, очередь и историю.
 - `/play_pause` — поставить музыку на паузу.
 - `/play_stop` — остановить воспроизведение, сохранив текущий трек.

@@ -17,6 +17,8 @@ namespace CurlyBot.DiscordBot.Services;
 public sealed class MusicPlayerService
 {
     private readonly VoiceConnectionManager _connections;
+    private readonly DiscordSocketClient _client;
+    private readonly MusicQueueStore _store;
     private readonly ILogger<MusicPlayerService> _logger;
     private readonly string _ytDlpPath;
     private readonly int _musicStartTimeoutSeconds;
@@ -27,17 +29,23 @@ public sealed class MusicPlayerService
 
     private readonly object _sessionsLock = new();
     private readonly Dictionary<ulong, GuildMusicSession> _sessions = new();
+    private readonly object _restoreLock = new();
+    private bool _restored;
+    private bool _restoring;
 
     /// <summary>Создаёт сервис музыкального воспроизведения.</summary>
     /// <param name="config">Конфигурация приложения.</param>
     /// <param name="connections">Менеджер голосовых подключений Discord.</param>
+    /// <param name="client">Клиент Discord для поиска каналов при восстановлении очередей.</param>
     /// <param name="logger">Журнал сервиса.</param>
     public MusicPlayerService(
         IConfiguration config,
         VoiceConnectionManager connections,
+        DiscordSocketClient client,
         ILogger<MusicPlayerService> logger)
     {
         _connections = connections;
+        _client = client;
         _logger = logger;
 
         var ytDlp = config["Music:YtDlpPath"];
@@ -47,6 +55,11 @@ public sealed class MusicPlayerService
         _fadeOutMilliseconds = ReadPositiveInt(config, "Music:FadeOutMilliseconds", 1500);
         _playbackBufferMilliseconds = ReadPositiveInt(config, "VoiceSettings:PlaybackBufferMilliseconds", 1000);
         _suspendTimeoutSeconds = ReadPositiveInt(config, "Music:SuspendTimeoutSeconds", 10);
+
+        var statePath = config["Music:StatePath"];
+        if (string.IsNullOrWhiteSpace(statePath))
+            statePath = Path.Combine("Data", "music-queue.json");
+        _store = new MusicQueueStore(statePath, logger);
     }
 
     /// <summary>
@@ -150,6 +163,7 @@ public sealed class MusicPlayerService
             requesterName ?? "<unknown>",
             playlistTitle ?? "<unknown>");
 
+        PersistState();
         return new MusicOperationResult(true, string.Empty);
     }
 
@@ -173,6 +187,7 @@ public sealed class MusicPlayerService
             session.Signal();
         }
 
+        PersistState();
         return Task.FromResult(new MusicOperationResult(true, "⏸ Воспроизведение поставлено на паузу."));
     }
 
@@ -201,6 +216,7 @@ public sealed class MusicPlayerService
         if (prefetch is not null)
             await prefetch.DisposeAsync();
 
+        PersistState();
         return new MusicOperationResult(true, "⏹ Воспроизведение остановлено. Команда /play_play запустит текущий трек заново.");
     }
 
@@ -212,7 +228,7 @@ public sealed class MusicPlayerService
         if (!_sessions.TryGetValue(guildId, out var session))
             return Task.FromResult(new MusicOperationResult(false, "Очередь воспроизведения пуста."));
 
-        bool cancelled = false;
+        MusicOperationResult result;
         lock (session.Sync)
         {
             if (session.State == MusicPlaybackState.Playing)
@@ -223,27 +239,28 @@ public sealed class MusicPlayerService
                 session.State = MusicPlaybackState.Playing;
                 session.NeedsDisconnect = false;
                 session.Signal();
-                return Task.FromResult(new MusicOperationResult(true, "▶ Воспроизведение продолжено."));
+                result = new MusicOperationResult(true, "▶ Воспроизведение продолжено.");
             }
+            else
+            {
+                if (session.Queue.Current is null)
+                    session.Queue.SetCurrent(session.Queue.PopNext());
 
-            if (session.Queue.Current is null)
-                session.Queue.SetCurrent(session.Queue.PopNext());
+                if (session.Queue.Current is null)
+                    return Task.FromResult(new MusicOperationResult(false, "Очередь воспроизведения пуста."));
 
-            if (session.Queue.Current is null)
-                return Task.FromResult(new MusicOperationResult(false, "Очередь воспроизведения пуста."));
-
-            session.State = MusicPlaybackState.Playing;
-            session.FadeOutRequested = false;
-            session.NeedsDisconnect = false;
-            session.TrackVersion++;
-            CancelActiveLocked(session);
-            cancelled = true;
-            session.Signal();
+                session.State = MusicPlaybackState.Playing;
+                session.FadeOutRequested = false;
+                session.NeedsDisconnect = false;
+                session.TrackVersion++;
+                CancelActiveLocked(session);
+                session.Signal();
+                result = new MusicOperationResult(true, "▶ Воспроизведение запущено.");
+            }
         }
 
-        return Task.FromResult(new MusicOperationResult(
-            true,
-            cancelled ? "▶ Воспроизведение запущено." : "▶ Воспроизведение продолжено."));
+        PersistState();
+        return Task.FromResult(result);
     }
 
     /// <summary>Переключает воспроизведение на следующий трек.</summary>
@@ -278,6 +295,7 @@ public sealed class MusicPlayerService
         if (prefetch is not null)
             await prefetch.DisposeAsync();
 
+        PersistState();
         return next is not null
             ? new MusicOperationResult(true, $"⏭ Следующий трек: **{EscapeMarkdown(next.Track.Title)}**.")
             : new MusicOperationResult(true, "Очередь закончилась — следующих треков нет.");
@@ -311,6 +329,7 @@ public sealed class MusicPlayerService
         if (prefetch is not null)
             await prefetch.DisposeAsync();
 
+        PersistState();
         return new MusicOperationResult(true, $"⏮ Предыдущий трек: **{EscapeMarkdown(title)}**.");
     }
 
@@ -347,6 +366,7 @@ public sealed class MusicPlayerService
         if (prefetch is not null)
             await prefetch.DisposeAsync();
 
+        PersistState();
         if (removed == 0)
             return new MusicOperationResult(true, "Очередь уже пуста.");
 
@@ -397,6 +417,7 @@ public sealed class MusicPlayerService
         if (prefetch is not null)
             await prefetch.DisposeAsync();
 
+        PersistState();
         return new MusicOperationResult(
             true,
             $"🔀 Треки переставлены: **{firstIndex}.** {EscapeMarkdown(firstTitle)} ↔ **{secondIndex}.** {EscapeMarkdown(secondTitle)}.");
@@ -438,6 +459,7 @@ public sealed class MusicPlayerService
         if (prefetch is not null)
             await prefetch.DisposeAsync();
 
+        PersistState();
         return new MusicOperationResult(
             true,
             $"🗑 Трек **{EscapeMarkdown(title)}** удалён из очереди. Осталось треков: {remaining}.");
@@ -515,6 +537,138 @@ public sealed class MusicPlayerService
             newChannel.Name,
             newChannel.Id,
             guildId);
+        PersistState();
+    }
+
+    /// <summary>
+    ///     Восстанавливает сохранённые очереди после подключения бота к Discord.
+    ///     Вызывается из события <c>Ready</c>; повторные вызовы игнорируются.
+    /// </summary>
+    public void RestorePersistedState()
+    {
+        lock (_restoreLock)
+        {
+            if (_restored || _restoring)
+                return;
+
+            _restoring = true;
+        }
+
+        try
+        {
+            var saved = _store.Load();
+            var restored = 0;
+            foreach (var guildState in saved.Guilds)
+            {
+                try
+                {
+                    if (RestoreGuildQueue(guildState))
+                        restored++;
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogWarning(
+                        ex,
+                        "[VOICEMUSIC] Ошибка восстановления очереди сервера {GuildId}",
+                        guildState.GuildId);
+                }
+            }
+
+            _logger.LogInformation(
+                "[VOICEMUSIC] Восстановлено музыкальных очередей из {Path}: {Count}",
+                _store.FilePath,
+                restored);
+
+            lock (_restoreLock)
+                _restored = true;
+
+            PersistState();
+        }
+        finally
+        {
+            lock (_restoreLock)
+                _restoring = false;
+        }
+    }
+
+    private bool RestoreGuildQueue(PersistedGuildQueue saved)
+    {
+        var guild = _client.GetGuild(saved.GuildId);
+        if (guild is null)
+        {
+            _logger.LogWarning(
+                "[VOICEMUSIC] Не удалось восстановить очередь: сервер {GuildId} не найден",
+                saved.GuildId);
+            return false;
+        }
+
+        IVoiceChannel? channel = null;
+        if (saved.VoiceChannelId != 0)
+            channel = guild.GetChannel(saved.VoiceChannelId) as IVoiceChannel;
+
+        if (channel is null && !string.IsNullOrWhiteSpace(saved.VoiceChannelName))
+        {
+            channel = guild.VoiceChannels.FirstOrDefault(
+                c => c.Name.Equals(saved.VoiceChannelName, StringComparison.OrdinalIgnoreCase));
+        }
+
+        channel ??= guild.VoiceChannels.FirstOrDefault(
+            c => c.Name.Equals("Житьё-Бытьё", StringComparison.OrdinalIgnoreCase));
+
+        if (channel is null)
+        {
+            _logger.LogWarning(
+                "[VOICEMUSIC] Не удалось восстановить очередь сервера {GuildId}: голосовой канал недоступен",
+                saved.GuildId);
+            return false;
+        }
+
+        var current = FromPersisted(saved.Current);
+        var upcoming = saved.Upcoming
+            .Select(FromPersisted)
+            .Where(entry => entry is not null)
+            .Select(entry => entry!)
+            .ToList();
+        var history = saved.History
+            .Select(FromPersisted)
+            .Where(entry => entry is not null)
+            .Select(entry => entry!)
+            .ToList();
+
+        if (current is null && upcoming.Count == 0)
+            return false;
+
+        var session = GetOrCreateSession(saved.GuildId);
+        lock (session.Sync)
+        {
+            session.Queue.Restore(history, current, upcoming);
+            session.Channel = channel;
+            session.FadeOutRequested = false;
+            session.NeedsDisconnect = false;
+
+            var state = saved.State;
+            if (state == MusicPlaybackState.Playing && session.Queue.Current is null)
+                session.Queue.SetCurrent(session.Queue.PopNext());
+
+            if (session.Queue.Current is null &&
+                state is MusicPlaybackState.Playing or MusicPlaybackState.Paused)
+            {
+                state = MusicPlaybackState.Idle;
+            }
+
+            session.State = state;
+            session.TrackVersion++;
+            session.Signal();
+        }
+
+        _logger.LogInformation(
+            "[VOICEMUSIC] Очередь сервера {GuildId} восстановлена: состояние={State}, впереди={Upcoming}, история={History}, канал={Channel}",
+            saved.GuildId,
+            session.State,
+            session.Queue.UpcomingCount,
+            session.Queue.HistoryCount,
+            channel.Name);
+        return true;
     }
 
     /// <summary>
@@ -978,7 +1132,7 @@ public sealed class MusicPlayerService
             await started.DisposeAsync();
     }
 
-    private static void CompleteTrack(GuildMusicSession session, long version)
+    private void CompleteTrack(GuildMusicSession session, long version)
     {
         lock (session.Sync)
         {
@@ -993,9 +1147,11 @@ public sealed class MusicPlayerService
                 session.NeedsDisconnect = true;
             session.Signal();
         }
+
+        PersistState();
     }
 
-    private static void CompleteFadeOut(GuildMusicSession session, long version)
+    private void CompleteFadeOut(GuildMusicSession session, long version)
     {
         lock (session.Sync)
         {
@@ -1010,6 +1166,8 @@ public sealed class MusicPlayerService
                 session.NeedsDisconnect = true;
             session.Signal();
         }
+
+        PersistState();
     }
 
     private async Task HandleTrackErrorAsync(
@@ -1042,6 +1200,7 @@ public sealed class MusicPlayerService
             session.Signal();
         }
 
+        PersistState();
         if (!_connections.IsConnected(session.GuildId))
             await _connections.DisconnectGuildSafeAsync(session.GuildId);
     }
@@ -1141,6 +1300,92 @@ public sealed class MusicPlayerService
             return null;
 
         return TakePrefetchedLocked(session);
+    }
+
+    private void PersistState()
+    {
+        lock (_restoreLock)
+        {
+            if (!_restored)
+                return;
+        }
+
+        List<GuildMusicSession> sessions;
+        lock (_sessionsLock)
+            sessions = _sessions.Values.ToList();
+
+        var snapshot = new PersistedMusicState();
+        foreach (var session in sessions)
+        {
+            lock (session.Sync)
+            {
+                var current = session.Queue.Current;
+                var upcoming = session.Queue.Upcoming;
+                if (current is null && upcoming.Count == 0)
+                    continue;
+
+                snapshot.Guilds.Add(new PersistedGuildQueue
+                {
+                    GuildId = session.GuildId,
+                    VoiceChannelId = session.Channel?.Id ?? 0,
+                    VoiceChannelName = session.Channel?.Name,
+                    State = session.State,
+                    Current = ToPersisted(current),
+                    Upcoming = upcoming
+                        .Select(ToPersisted)
+                        .Where(entry => entry is not null)
+                        .Select(entry => entry!)
+                        .ToList(),
+                    History = session.Queue.History
+                        .Select(ToPersisted)
+                        .Where(entry => entry is not null)
+                        .Select(entry => entry!)
+                        .ToList()
+                });
+            }
+        }
+
+        _store.Save(snapshot);
+    }
+
+    private static PersistedQueueEntry? ToPersisted(MusicQueueEntry? entry)
+    {
+        if (entry is null)
+            return null;
+
+        return new PersistedQueueEntry
+        {
+            Title = entry.Track.Title,
+            Url = entry.Track.Url,
+            DurationTicks = entry.Track.Duration?.Ticks,
+            Author = entry.Track.Author,
+            RequesterName = entry.RequesterName,
+            PlaylistTitle = entry.PlaylistTitle,
+            AnnounceChannelId = entry.AnnounceChannel?.Id
+        };
+    }
+
+    private MusicQueueEntry? FromPersisted(PersistedQueueEntry? entry)
+    {
+        if (entry is null || string.IsNullOrWhiteSpace(entry.Url))
+            return null;
+
+        IMessageChannel? announceChannel = null;
+        if (entry.AnnounceChannelId is { } channelId)
+            announceChannel = _client.GetChannel(channelId) as IMessageChannel;
+
+        var title = string.IsNullOrWhiteSpace(entry.Title) ? entry.Url : entry.Title;
+        var track = new MusicTrack(
+            title,
+            entry.Url,
+            entry.DurationTicks is { } ticks ? TimeSpan.FromTicks(ticks) : null,
+            entry.Author);
+
+        return new MusicQueueEntry(
+            track,
+            entry.RequesterName,
+            entry.PlaylistTitle,
+            announceChannel);
     }
 
     private static void CancelActiveLocked(GuildMusicSession session)

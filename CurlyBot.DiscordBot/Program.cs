@@ -115,7 +115,7 @@ internal class Program
         var linkHandler = host.Services.GetRequiredService<LinkInteractionHandler>();
 
         host.Services.GetRequiredService<VoiceConnectionManager>();
-        host.Services.GetRequiredService<MusicPlayerService>();
+        var music = host.Services.GetRequiredService<MusicPlayerService>();
         host.Services.GetRequiredService<BotVoiceMoveHandler>();
         host.Services.GetRequiredService<MoveUserManager>();
         host.Services.GetRequiredService<LoggingService>();
@@ -142,6 +142,7 @@ internal class Program
         {
             await interactions.AddModulesAsync(Assembly.GetEntryAssembly(), host.Services);
             await interactions.RegisterCommandsGloballyAsync();
+            music.RestorePersistedState();
         };
 
         client.InteractionCreated += async (interaction) =>
