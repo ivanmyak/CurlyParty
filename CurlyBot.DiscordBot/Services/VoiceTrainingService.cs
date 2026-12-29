@@ -44,6 +44,7 @@ public sealed class VoiceTrainingService
     private readonly string _samplesPath;
     private readonly string _jobsPath;
     private readonly string _statusPath;
+    private readonly string _workPath;
     private readonly string _modelsPath;
     private readonly int _defaultEpochs;
     private readonly int _maxEpochs;
@@ -72,6 +73,7 @@ public sealed class VoiceTrainingService
             : training);
         _jobsPath = Path.Combine(trainingPath, "jobs");
         _statusPath = Path.Combine(trainingPath, "status");
+        _workPath = Path.Combine(trainingPath, "work");
 
         var models = configuration["Tts:ModelsPath"];
         _modelsPath = Path.GetFullPath(string.IsNullOrWhiteSpace(models)
@@ -202,6 +204,217 @@ public sealed class VoiceTrainingService
             })
             .OrderBy(u => u.DisplayName, StringComparer.CurrentCultureIgnoreCase)
             .ToList();
+    }
+
+    /// <summary>
+    ///     Перепроверяет историю обучения: удаляет завершённые записи, чьи модели
+    ///     больше не лежат в каталоге моделей, и осиротевшие файлы заданий,
+    ///     для которых уже есть терминальный статус. Активные задания не трогает.
+    /// </summary>
+    /// <param name="cancellationToken">Токен отмены.</param>
+    /// <returns>Признак успеха и сообщение для пользователя.</returns>
+    public async Task<(bool Ok, string Message)> RefreshAsync(
+        CancellationToken cancellationToken = default)
+    {
+        var statusFiles = await ReadStatusFilesAsync(cancellationToken);
+        var jobFiles = await ReadJobFilesAsync(cancellationToken);
+
+        var activeStatusIds = statusFiles
+            .Where(entry => IsActiveState(entry.Status.State))
+            .Select(entry => entry.Status.Id)
+            .Where(id => !string.IsNullOrWhiteSpace(id))
+            .Select(id => id!)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        var terminalStatusIds = statusFiles
+            .Where(entry => !IsActiveState(entry.Status.State))
+            .Select(entry => entry.Status.Id)
+            .Where(id => !string.IsNullOrWhiteSpace(id))
+            .Select(id => id!)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        var removedIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var removedVoices = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var removedStatuses = 0;
+        var keptActiveStatuses = 0;
+
+        foreach (var (path, status) in statusFiles)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (IsActiveState(status.State))
+            {
+                keptActiveStatuses++;
+                continue;
+            }
+
+            if (!string.Equals(status.State, "completed", StringComparison.OrdinalIgnoreCase))
+                continue;
+
+            if (IsVoiceModelPresent(status.VoiceId, status.ModelFile))
+                continue;
+
+            if (!TryDeleteFile(path))
+                continue;
+
+            removedStatuses++;
+            if (!string.IsNullOrWhiteSpace(status.Id))
+                removedIds.Add(status.Id);
+            if (!string.IsNullOrWhiteSpace(status.VoiceId))
+                removedVoices.Add(status.VoiceId);
+        }
+
+        var removedJobs = 0;
+        foreach (var (path, job) in jobFiles)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (string.IsNullOrWhiteSpace(job.Id))
+                continue;
+
+            if (!removedIds.Contains(job.Id) && !terminalStatusIds.Contains(job.Id))
+                continue;
+
+            if (TryDeleteFile(path))
+                removedJobs++;
+        }
+
+        var removedWorkDirs = 0;
+        foreach (var id in removedIds)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (TryDeleteWorkDirectory(id))
+                removedWorkDirs++;
+        }
+
+        var customVoices = new TtsVoiceCatalog(_modelsPath).GetVoices()
+            .Count(v => !BuiltInVoiceIds.Contains(v.Id));
+        var pendingJobs = jobFiles.Count(entry =>
+            !string.IsNullOrWhiteSpace(entry.Job.Id) &&
+            !activeStatusIds.Contains(entry.Job.Id!) &&
+            !terminalStatusIds.Contains(entry.Job.Id!));
+
+        var summary = new StringBuilder("🔄 **Перепроверка обучения**");
+        summary.Append($"\nЗаписей статусов: {statusFiles.Count}, заданий в очереди: {jobFiles.Count}.");
+        if (removedStatuses == 0 && removedJobs == 0)
+        {
+            summary.Append("\nУстаревших завершённых записей без моделей не найдено.");
+        }
+        else
+        {
+            summary.Append($"\nУдалено устаревших статусов: {removedStatuses}, " +
+                           $"файлов заданий: {removedJobs}, рабочих каталогов: {removedWorkDirs}.");
+            if (removedVoices.Count > 0)
+            {
+                var voices = string.Join(", ", removedVoices.OrderBy(v => v, StringComparer.OrdinalIgnoreCase));
+                summary.Append($" Затронутые голоса: {voices}.");
+            }
+        }
+
+        summary.Append($"\nАктивных заданий: {keptActiveStatuses + pendingJobs}, " +
+                       $"доступных кастомных моделей: {customVoices}.");
+
+        return (true, summary.ToString());
+    }
+
+    /// <summary>
+    ///     Очищает завершённые записи обучения (статусы, оставшиеся файлы заданий
+    ///     и рабочие каталоги) для указанного голоса или для всех голосов.
+    ///     Активные и ожидающие задания не удаляются.
+    /// </summary>
+    /// <param name="voice">Идентификатор голоса для фильтра; пустое — все голоса.</param>
+    /// <param name="cancellationToken">Токен отмены.</param>
+    /// <returns>Признак успеха и сообщение для пользователя.</returns>
+    public async Task<(bool Ok, string Message)> ClearAsync(
+        string? voice = null,
+        CancellationToken cancellationToken = default)
+    {
+        var filter = string.IsNullOrWhiteSpace(voice) ? null : voice.Trim();
+        var statusFiles = await ReadStatusFilesAsync(cancellationToken);
+        var jobFiles = await ReadJobFilesAsync(cancellationToken);
+
+        var activeStatusIds = statusFiles
+            .Where(entry => IsActiveState(entry.Status.State))
+            .Select(entry => entry.Status.Id)
+            .Where(id => !string.IsNullOrWhiteSpace(id))
+            .Select(id => id!)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        var removedIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var removedVoices = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var removedStatuses = 0;
+        var keptActiveStatuses = 0;
+
+        foreach (var (path, status) in statusFiles)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!MatchesVoiceFilter(filter, status.VoiceId))
+                continue;
+
+            if (IsActiveState(status.State))
+            {
+                keptActiveStatuses++;
+                continue;
+            }
+
+            if (!TryDeleteFile(path))
+                continue;
+
+            removedStatuses++;
+            if (!string.IsNullOrWhiteSpace(status.Id))
+                removedIds.Add(status.Id);
+            if (!string.IsNullOrWhiteSpace(status.VoiceId))
+                removedVoices.Add(status.VoiceId);
+        }
+
+        var removedJobs = 0;
+        foreach (var (path, job) in jobFiles)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (string.IsNullOrWhiteSpace(job.Id) || !removedIds.Contains(job.Id))
+                continue;
+
+            if (MatchesVoiceFilter(filter, job.VoiceId) && TryDeleteFile(path))
+                removedJobs++;
+        }
+
+        var removedWorkDirs = 0;
+        foreach (var id in removedIds)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (TryDeleteWorkDirectory(id))
+                removedWorkDirs++;
+        }
+
+        var keptActiveJobs = jobFiles.Count(entry =>
+            !string.IsNullOrWhiteSpace(entry.Job.Id) &&
+            !activeStatusIds.Contains(entry.Job.Id!) &&
+            !removedIds.Contains(entry.Job.Id!) &&
+            MatchesVoiceFilter(filter, entry.Job.VoiceId));
+        var keptActive = keptActiveStatuses + keptActiveJobs;
+
+        var summary = new StringBuilder("🧹 **Очистка памяти обучения**");
+        if (filter is not null)
+            summary.Append($" (голос `{filter}`)");
+        summary.Append('.');
+
+        if (removedStatuses == 0 && removedJobs == 0)
+        {
+            summary.Append("\nЗавершённых записей для очистки не найдено.");
+        }
+        else
+        {
+            summary.Append($"\nУдалено статусов: {removedStatuses}, файлов заданий: {removedJobs}, " +
+                           $"рабочих каталогов: {removedWorkDirs}.");
+            if (removedVoices.Count > 0)
+            {
+                var voices = string.Join(", ", removedVoices.OrderBy(v => v, StringComparer.OrdinalIgnoreCase));
+                summary.Append($" Затронутые голоса: {voices}.");
+            }
+        }
+
+        if (keptActive > 0)
+            summary.Append($"\nАктивные и ожидающие задания не тронуты: {keptActive}.");
+
+        return (true, summary.ToString());
     }
 
     /// <summary>Возвращает статус задания обучения по его ID или идентификатору голоса.</summary>
@@ -636,8 +849,19 @@ public sealed class VoiceTrainingService
     }
 
     private async Task<List<VoiceTrainingStatusDto>> ReadStatusesAsync(CancellationToken cancellationToken)
+        => (await ReadStatusFilesAsync(cancellationToken))
+            .Select(entry => entry.Status)
+            .ToList();
+
+    private async Task<List<VoiceTrainingJobDto>> ReadJobsAsync(CancellationToken cancellationToken)
+        => (await ReadJobFilesAsync(cancellationToken))
+            .Select(entry => entry.Job)
+            .ToList();
+
+    private async Task<List<(string Path, VoiceTrainingStatusDto Status)>> ReadStatusFilesAsync(
+        CancellationToken cancellationToken)
     {
-        var statuses = new List<VoiceTrainingStatusDto>();
+        var statuses = new List<(string Path, VoiceTrainingStatusDto Status)>();
         if (!Directory.Exists(_statusPath))
             return statuses;
 
@@ -650,7 +874,7 @@ public sealed class VoiceTrainingService
                     await File.ReadAllTextAsync(file, cancellationToken),
                     ReadJsonOptions);
                 if (status is not null)
-                    statuses.Add(status);
+                    statuses.Add((file, status));
             }
             catch (Exception ex)
             {
@@ -661,9 +885,10 @@ public sealed class VoiceTrainingService
         return statuses;
     }
 
-    private async Task<List<VoiceTrainingJobDto>> ReadJobsAsync(CancellationToken cancellationToken)
+    private async Task<List<(string Path, VoiceTrainingJobDto Job)>> ReadJobFilesAsync(
+        CancellationToken cancellationToken)
     {
-        var jobs = new List<VoiceTrainingJobDto>();
+        var jobs = new List<(string Path, VoiceTrainingJobDto Job)>();
         if (!Directory.Exists(_jobsPath))
             return jobs;
 
@@ -676,7 +901,7 @@ public sealed class VoiceTrainingService
                     await File.ReadAllTextAsync(file, cancellationToken),
                     ReadJsonOptions);
                 if (job is not null)
-                    jobs.Add(job);
+                    jobs.Add((file, job));
             }
             catch (Exception ex)
             {
@@ -685,6 +910,72 @@ public sealed class VoiceTrainingService
         }
 
         return jobs;
+    }
+
+    private bool IsVoiceModelPresent(string? voiceId, string? modelFile)
+    {
+        var candidates = new List<string>();
+        if (!string.IsNullOrWhiteSpace(modelFile))
+            candidates.Add(Path.GetFileName(modelFile.Trim()));
+        if (!string.IsNullOrWhiteSpace(voiceId))
+            candidates.Add($"ru_RU-{voiceId.Trim().ToLowerInvariant()}-medium.onnx");
+
+        foreach (var candidate in candidates.Distinct(StringComparer.OrdinalIgnoreCase))
+        {
+            if (string.IsNullOrWhiteSpace(candidate))
+                continue;
+
+            var path = Path.Combine(_modelsPath, candidate);
+            if (File.Exists(path) && File.Exists(path + ".json"))
+                return true;
+        }
+
+        return false;
+    }
+
+    private static bool MatchesVoiceFilter(string? filter, string? voiceId)
+        => string.IsNullOrWhiteSpace(filter) ||
+           string.Equals(filter, voiceId, StringComparison.OrdinalIgnoreCase);
+
+    private bool TryDeleteFile(string path)
+    {
+        try
+        {
+            if (!File.Exists(path))
+                return true;
+
+            File.Delete(path);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Не удалось удалить файл обучения {File}", path);
+            return false;
+        }
+    }
+
+    private bool TryDeleteWorkDirectory(string id)
+    {
+        if (string.IsNullOrWhiteSpace(id) ||
+            !string.Equals(id, Path.GetFileName(id), StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        var path = Path.Combine(_workPath, id);
+        if (!Directory.Exists(path))
+            return false;
+
+        try
+        {
+            Directory.Delete(path, recursive: true);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Не удалось удалить рабочий каталог обучения {Path}", path);
+            return false;
+        }
     }
 
     private List<RecordedSession> ReadSessions()

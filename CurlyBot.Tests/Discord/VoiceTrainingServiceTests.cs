@@ -152,6 +152,114 @@ public sealed class VoiceTrainingServiceTests : IDisposable
         Assert.Equal("111", document.RootElement.GetProperty("userId").GetString());
     }
 
+    [Fact]
+    public async Task RefreshAsync_RemovesStaleCompletedRecords_AndKeepsActiveAndExistingModels()
+    {
+        var statusDir = Path.Combine(TrainingPath, "status");
+        var jobsDir = Path.Combine(TrainingPath, "jobs");
+        var workDir = Path.Combine(TrainingPath, "work");
+        Directory.CreateDirectory(statusDir);
+        Directory.CreateDirectory(jobsDir);
+        Directory.CreateDirectory(ModelsPath);
+        await File.WriteAllBytesAsync(Path.Combine(ModelsPath, "ru_RU-keep-medium.onnx"), new byte[8]);
+        await File.WriteAllTextAsync(Path.Combine(ModelsPath, "ru_RU-keep-medium.onnx.json"), "{}");
+
+        await WriteStatusAsync(statusDir, "stale-1", "stale", "completed", "ru_RU-stale-medium.onnx");
+        await WriteStatusAsync(statusDir, "keep-1", "keep", "completed", "ru_RU-keep-medium.onnx");
+        await WriteStatusAsync(statusDir, "failed-1", "failed", "failed");
+        await WriteStatusAsync(statusDir, "active-1", "active", "preparing");
+        await WriteJobAsync(jobsDir, "stale-1", "stale");
+        await WriteJobAsync(jobsDir, "failed-1", "failed");
+        await WriteJobAsync(jobsDir, "active-1", "active");
+        await WriteJobAsync(jobsDir, "pending-1", "pending");
+        Directory.CreateDirectory(Path.Combine(workDir, "stale-1"));
+        Directory.CreateDirectory(Path.Combine(workDir, "active-1"));
+        var service = CreateService();
+
+        var (ok, message) = await service.RefreshAsync();
+
+        Assert.True(ok, message);
+        Assert.False(File.Exists(Path.Combine(statusDir, "stale-1.json")));
+        Assert.True(File.Exists(Path.Combine(statusDir, "keep-1.json")));
+        Assert.True(File.Exists(Path.Combine(statusDir, "failed-1.json")));
+        Assert.True(File.Exists(Path.Combine(statusDir, "active-1.json")));
+        Assert.False(File.Exists(Path.Combine(jobsDir, "stale-1.json")));
+        Assert.False(File.Exists(Path.Combine(jobsDir, "failed-1.json")));
+        Assert.True(File.Exists(Path.Combine(jobsDir, "active-1.json")));
+        Assert.True(File.Exists(Path.Combine(jobsDir, "pending-1.json")));
+        Assert.False(Directory.Exists(Path.Combine(workDir, "stale-1")));
+        Assert.True(Directory.Exists(Path.Combine(workDir, "active-1")));
+        Assert.Contains("Удалено устаревших статусов: 1", message);
+    }
+
+    [Fact]
+    public async Task ClearAsync_FiltersByVoice_AndPreservesActiveAndOtherVoices()
+    {
+        var statusDir = Path.Combine(TrainingPath, "status");
+        var jobsDir = Path.Combine(TrainingPath, "jobs");
+        var workDir = Path.Combine(TrainingPath, "work");
+        Directory.CreateDirectory(statusDir);
+        Directory.CreateDirectory(jobsDir);
+        await WriteStatusAsync(statusDir, "varvara-old", "varvara", "completed", "ru_RU-varvara-medium.onnx");
+        await WriteStatusAsync(statusDir, "varvara-active", "varvara", "preparing");
+        await WriteStatusAsync(statusDir, "roma-old", "roma", "completed", "ru_RU-roma-medium.onnx");
+        await WriteJobAsync(jobsDir, "varvara-old", "varvara");
+        await WriteJobAsync(jobsDir, "varvara-active", "varvara");
+        Directory.CreateDirectory(Path.Combine(workDir, "varvara-old"));
+        Directory.CreateDirectory(Path.Combine(workDir, "varvara-active"));
+        var service = CreateService();
+
+        var (ok, message) = await service.ClearAsync("varvara");
+
+        Assert.True(ok, message);
+        Assert.False(File.Exists(Path.Combine(statusDir, "varvara-old.json")));
+        Assert.False(File.Exists(Path.Combine(jobsDir, "varvara-old.json")));
+        Assert.False(Directory.Exists(Path.Combine(workDir, "varvara-old")));
+        Assert.True(File.Exists(Path.Combine(statusDir, "varvara-active.json")));
+        Assert.True(File.Exists(Path.Combine(jobsDir, "varvara-active.json")));
+        Assert.True(Directory.Exists(Path.Combine(workDir, "varvara-active")));
+        Assert.True(File.Exists(Path.Combine(statusDir, "roma-old.json")));
+        Assert.Contains("Активные и ожидающие задания не тронуты: 1", message);
+
+        var (okAll, messageAll) = await service.ClearAsync();
+
+        Assert.True(okAll, messageAll);
+        Assert.False(File.Exists(Path.Combine(statusDir, "roma-old.json")));
+        Assert.True(File.Exists(Path.Combine(statusDir, "varvara-active.json")));
+        Assert.Contains("Активные и ожидающие задания не тронуты: 1", messageAll);
+    }
+
+    private static async Task WriteStatusAsync(
+        string directory,
+        string id,
+        string voiceId,
+        string state,
+        string? modelFile = null)
+    {
+        await File.WriteAllTextAsync(
+            Path.Combine(directory, id + ".json"),
+            JsonSerializer.Serialize(new
+            {
+                id,
+                voiceId,
+                state,
+                modelFile,
+                updatedAt = DateTimeOffset.UtcNow
+            }));
+    }
+
+    private static async Task WriteJobAsync(string directory, string id, string voiceId)
+    {
+        await File.WriteAllTextAsync(
+            Path.Combine(directory, id + ".json"),
+            JsonSerializer.Serialize(new
+            {
+                id,
+                voiceId,
+                createdAt = DateTimeOffset.UtcNow
+            }));
+    }
+
     private static HttpResponseMessage JsonResponse<T>(T value)
     {
         var json = JsonSerializer.Serialize(value, new JsonSerializerOptions(JsonSerializerDefaults.Web));

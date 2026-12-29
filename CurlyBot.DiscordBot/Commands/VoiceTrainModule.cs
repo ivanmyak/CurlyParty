@@ -77,6 +77,59 @@ public class VoiceTrainModule(
     }
 
     /// <summary>
+    ///     Перепроверяет историю обучения и убирает завершённые записи,
+    ///     для которых удалены модели, а также осиротевшие файлы заданий.
+    /// </summary>
+    /// <returns>Задача ответа на команду.</returns>
+    [SlashCommand("voice-train-refresh", "Перепроверить историю обучения и убрать записи удалённых моделей (администратор)")]
+    public async Task VoiceTrainRefreshAsync()
+    {
+        if (Context.User is not SocketGuildUser caller)
+        {
+            await RespondAsync("Команда доступна только на сервере.", ephemeral: true);
+            return;
+        }
+
+        if (!recording.IsAdmin(caller))
+        {
+            await RespondAsync("Команда доступна только администратору записи голоса.", ephemeral: true);
+            return;
+        }
+
+        await DeferAsync(ephemeral: true);
+        var (_, message) = await training.RefreshAsync();
+        await FollowupAsync(message, ephemeral: true);
+    }
+
+    /// <summary>
+    ///     Очищает завершённые записи обучения для указанного голоса или для всех голосов.
+    ///     Активные и ожидающие задания сохраняются.
+    /// </summary>
+    /// <param name="voice">Идентификатор голоса; пустое — очистить все голоса.</param>
+    /// <returns>Задача ответа на команду.</returns>
+    [SlashCommand("voice-train-clear", "Очистить завершённые записи обучения (администратор)")]
+    public async Task VoiceTrainClearAsync(
+        [Summary("voice", "Идентификатор голоса (пусто — все голоса)")]
+        string? voice = null)
+    {
+        if (Context.User is not SocketGuildUser caller)
+        {
+            await RespondAsync("Команда доступна только на сервере.", ephemeral: true);
+            return;
+        }
+
+        if (!recording.IsAdmin(caller))
+        {
+            await RespondAsync("Команда доступна только администратору записи голоса.", ephemeral: true);
+            return;
+        }
+
+        await DeferAsync(ephemeral: true);
+        var (_, message) = await training.ClearAsync(voice);
+        await FollowupAsync(message, ephemeral: true);
+    }
+
+    /// <summary>
     ///     Показывает все задания обучения и установленные кастомные голоса,
     ///     помечая те, для владельцев которых записаны новые сессии.
     /// </summary>
