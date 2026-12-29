@@ -1,4 +1,8 @@
+using System.Net;
+using System.Text;
 using System.Text.Json;
+using CurlyBot.Clients;
+using CurlyBot.Contracts.Identity;
 using CurlyBot.DiscordBot.Services;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -22,7 +26,10 @@ public sealed class VoiceTrainingServiceTests : IDisposable
             Directory.Delete(_root, recursive: true);
     }
 
-    private VoiceTrainingService CreateService(int defaultEpochs = 50, int maxEpochs = 500)
+    private VoiceTrainingService CreateService(
+        int defaultEpochs = 50,
+        int maxEpochs = 500,
+        IdentityServiceClient? identity = null)
     {
         var configuration = new ConfigurationBuilder()
             .AddInMemoryCollection(new Dictionary<string, string?>
@@ -35,7 +42,7 @@ public sealed class VoiceTrainingServiceTests : IDisposable
             })
             .Build();
 
-        return new VoiceTrainingService(configuration, NullLogger<VoiceTrainingService>.Instance);
+        return new VoiceTrainingService(configuration, NullLogger<VoiceTrainingService>.Instance, identity);
     }
 
     private void WriteSession(
@@ -77,6 +84,91 @@ public sealed class VoiceTrainingServiceTests : IDisposable
         Directory.Exists(Path.Combine(TrainingPath, "jobs"))
             ? Directory.GetFiles(Path.Combine(TrainingPath, "jobs"), "*.json")
             : [];
+
+    [Fact]
+    public void GetRecordedUsers_AggregatesSessions_AndSkipsMissingAudio()
+    {
+        WriteSession(
+            "session_20261226-100000",
+            (111UL, "Alice", "Алиса", "111.wav"),
+            (222UL, "Bob", "Боб", "222.wav"));
+        WriteSession(
+            "session_20261226-110000",
+            (111UL, "Alice", "Алиса", "111.wav"));
+        File.Delete(Path.Combine(SamplesPath, "session_20261226-100000", "222.wav"));
+        var service = CreateService();
+
+        var users = service.GetRecordedUsers();
+
+        var alice = Assert.Single(users);
+        Assert.Equal(111UL, alice.UserId);
+        Assert.Equal("Alice", alice.Username);
+        Assert.Equal(2, alice.SessionCount);
+    }
+
+    [Fact]
+    public async Task StartAsync_AcceptsAutocompleteDiscordReference()
+    {
+        WriteSession(
+            "session_20261226-100000",
+            (111UL, "Alice", "Алиса", "111.wav"));
+        var service = CreateService();
+
+        var (ok, message) = await service.StartAsync("discord:111", "autovoice", 5, 1UL);
+
+        Assert.True(ok, message);
+        using var document = JsonDocument.Parse(await File.ReadAllTextAsync(Assert.Single(ReadJobFiles())));
+        Assert.Equal("111", document.RootElement.GetProperty("userId").GetString());
+    }
+
+    [Fact]
+    public async Task StartAsync_ResolvesLinkedTelegramAccountToRecordedDiscordUser()
+    {
+        WriteSession(
+            "session_20261226-100000",
+            (111UL, "Alice", "Алиса", "111.wav"));
+        var telegram = new AccountDto("telegram", "tg-1", "tg_alice", "Телеграм-Алиса", "link-1", false);
+        var discord = new AccountDto("discord", "111", "Alice", "Алиса", "link-1", false);
+        var identity = new IdentityServiceClient(
+            new HttpClient(new StubHttpMessageHandler(request =>
+            {
+                var path = request.RequestUri?.PathAndQuery ?? string.Empty;
+                if (path.StartsWith("/api/accounts/find", StringComparison.Ordinal))
+                    return JsonResponse(new FindAccountsResponse([telegram], false));
+                if (path.StartsWith("/api/accounts/profile", StringComparison.Ordinal))
+                    return JsonResponse(new ProfileDto(telegram, [discord]));
+                return new HttpResponseMessage(HttpStatusCode.NotFound);
+            }))
+            {
+                BaseAddress = new Uri("http://identity.test/")
+            },
+            NullLogger<IdentityServiceClient>.Instance);
+        var service = CreateService(identity: identity);
+
+        var (ok, message) = await service.StartAsync("tg:tg_alice", "tgvoice", 10, 1UL);
+
+        Assert.True(ok, message);
+        using var document = JsonDocument.Parse(await File.ReadAllTextAsync(Assert.Single(ReadJobFiles())));
+        Assert.Equal("111", document.RootElement.GetProperty("userId").GetString());
+    }
+
+    private static HttpResponseMessage JsonResponse<T>(T value)
+    {
+        var json = JsonSerializer.Serialize(value, new JsonSerializerOptions(JsonSerializerDefaults.Web));
+        return new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new StringContent(json, Encoding.UTF8, "application/json")
+        };
+    }
+
+    private sealed class StubHttpMessageHandler(Func<HttpRequestMessage, HttpResponseMessage> handler)
+        : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request,
+            CancellationToken cancellationToken)
+            => Task.FromResult(handler(request));
+    }
 
     [Fact]
     public async Task StartAsync_FindsUserAcrossSessions_AndWritesJob()

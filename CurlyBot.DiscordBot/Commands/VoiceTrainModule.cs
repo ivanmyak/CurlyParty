@@ -14,7 +14,10 @@ public class VoiceTrainModule(
     VoiceTrainingService training) : InteractionModuleBase<SocketInteractionContext>
 {
     /// <summary>Ставит задание обучения нового голоса.</summary>
-    /// <param name="user">Чьи записи использовать: Discord ID, упоминание или имя из записанных сессий.</param>
+    /// <param name="user">
+    ///     Чьи записи использовать: участник сервера или связанный аккаунт из записанных сессий
+    ///     (также принимает Discord ID, упоминание или имя).
+    /// </param>
     /// <param name="voiceName">
     ///     Имя готовой модели голоса (латиница) — под ним модель появится в <c>/talk</c>;
     ///     пустое — выводится из имени пользователя.
@@ -23,7 +26,8 @@ public class VoiceTrainModule(
     /// <returns>Задача ответа на команду.</returns>
     [SlashCommand("voice-train", "Обучить новый голос по записям участника (администратор)")]
     public async Task VoiceTrainAsync(
-        [Summary("user", "Чьи записи взять: ID, упоминание или имя из записанных сессий")]
+        [Summary("user", "Чьи записи взять: участник сервера или связанный аккаунт с сессиями записи")]
+        [Autocomplete(typeof(VoiceTrainUserAutocompleteHandler))]
         string user,
         [Summary("voice_name", "Имя готовой модели для /talk (латиница, например varvara)")]
         string? voiceName = null,

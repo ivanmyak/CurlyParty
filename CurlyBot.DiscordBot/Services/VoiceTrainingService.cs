@@ -1,11 +1,21 @@
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using CurlyBot.Clients;
+using CurlyBot.Contracts;
+using CurlyBot.Contracts.Identity;
 using CurlyBot.Contracts.Tts;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 
 namespace CurlyBot.DiscordBot.Services;
+
+/// <summary>Пользователь Discord, для которого есть сохранённые сессии записи голоса.</summary>
+/// <param name="UserId">Идентификатор пользователя Discord.</param>
+/// <param name="Username">Имя пользователя Discord.</param>
+/// <param name="DisplayName">Отображаемое имя пользователя Discord.</param>
+/// <param name="SessionCount">Количество сессий с записями пользователя.</param>
+public sealed record RecordedVoiceUser(ulong UserId, string Username, string DisplayName, int SessionCount);
 
 /// <summary>
 ///     Ставит задания на обучение нового голоса Piper по записям участников
@@ -38,15 +48,19 @@ public sealed class VoiceTrainingService
     private readonly int _defaultEpochs;
     private readonly int _maxEpochs;
     private readonly ILogger<VoiceTrainingService> _logger;
+    private readonly IdentityServiceClient? _identity;
 
     /// <summary>Создаёт сервис обучения голосов.</summary>
     /// <param name="configuration">Конфигурация приложения.</param>
     /// <param name="logger">Журнал сервиса.</param>
+    /// <param name="identity">Клиент IdentityService для разрешения связанных аккаунтов; может отсутствовать в тестах.</param>
     public VoiceTrainingService(
         IConfiguration configuration,
-        ILogger<VoiceTrainingService> logger)
+        ILogger<VoiceTrainingService> logger,
+        IdentityServiceClient? identity = null)
     {
         _logger = logger;
+        _identity = identity;
         var samples = configuration["VoiceTraining:SamplesPath"];
         _samplesPath = Path.GetFullPath(string.IsNullOrWhiteSpace(samples)
             ? Path.Combine("Data", "voice-samples")
@@ -93,16 +107,9 @@ public sealed class VoiceTrainingService
         if (sessions.Count == 0)
             return (false, "Сохранённых сессий записи голоса нет. Сначала выполните /voice-record start … stop.");
 
-        var matches = ResolveUsers(sessions, query);
-        if (matches.Count == 0)
-            return (false, $"Пользователь «{query}» не найден в сохранённых сессиях записи.");
-        if (matches.Count > 1)
-        {
-            var variants = string.Join(", ", matches.Select(m => $"{m.Username} ({m.UserId})"));
-            return (false, $"Найдено несколько пользователей: {variants}. Укажите Discord ID.");
-        }
-
-        var selectedUser = matches[0];
+        var (selectedUser, resolveError) = await ResolveRecordedUserAsync(sessions, query, cancellationToken);
+        if (selectedUser is null)
+            return (false, resolveError ?? $"Пользователь «{query}» не найден в сохранённых сессиях записи.");
         var matchedSessions = sessions
             .Where(s => s.User.UserId == selectedUser.UserId)
             .GroupBy(s => s.SessionName)
@@ -170,6 +177,31 @@ public sealed class VoiceTrainingService
             $"(файл `ru_RU-{voiceId}-medium.onnx`).\n" +
             $"Проверить статус: `/voice-train-status job` с аргументом `{jobId}`. " +
             "Нужен запущенный сервис voice-trainer (`scripts\\compose-up.ps1 -WithTraining`).");
+    }
+
+    /// <summary>
+    ///     Возвращает пользователей, для которых есть сохранённые сессии записи голоса.
+    ///     Используется автодополнением параметра <c>user</c> команды <c>/voice-train</c>.
+    /// </summary>
+    /// <returns>Список записанных пользователей с количеством сессий.</returns>
+    public IReadOnlyList<RecordedVoiceUser> GetRecordedUsers()
+    {
+        return ReadSessions()
+            .GroupBy(s => s.User.UserId)
+            .Select(group =>
+            {
+                var latest = group
+                    .OrderBy(s => s.SessionName, StringComparer.Ordinal)
+                    .Last()
+                    .User;
+                var sessionCount = group
+                    .Select(s => s.SessionName)
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .Count();
+                return new RecordedVoiceUser(latest.UserId, latest.Username, latest.DisplayName, sessionCount);
+            })
+            .OrderBy(u => u.DisplayName, StringComparer.CurrentCultureIgnoreCase)
+            .ToList();
     }
 
     /// <summary>Возвращает статус задания обучения по его ID или идентификатору голоса.</summary>
@@ -466,23 +498,127 @@ public sealed class VoiceTrainingService
         return candidate;
     }
 
+    private async Task<(SessionUser? User, string? Error)> ResolveRecordedUserAsync(
+        List<RecordedSession> sessions,
+        string query,
+        CancellationToken cancellationToken)
+    {
+        var parsed = AccountQuery.Parse(Platforms.Discord, query);
+        if (parsed.Platform == Platforms.Discord)
+        {
+            var localMatches = ResolveUsers(sessions, parsed);
+            if (localMatches.Count == 1)
+                return (localMatches[0], null);
+            if (localMatches.Count > 1)
+            {
+                var variants = string.Join(", ", localMatches.Select(m => $"{m.Username} ({m.UserId})"));
+                return (null, $"Найдено несколько пользователей: {variants}. Укажите Discord ID.");
+            }
+        }
+
+        if (parsed.Platform == Platforms.Telegram || !parsed.PlatformExplicit)
+            return await ResolveViaIdentityAsync(sessions, query, cancellationToken);
+
+        return (null, $"Пользователь «{query}» не найден в сохранённых сессиях записи.");
+    }
+
+    private async Task<(SessionUser? User, string? Error)> ResolveViaIdentityAsync(
+        List<RecordedSession> sessions,
+        string query,
+        CancellationToken cancellationToken)
+    {
+        if (_identity is null)
+            return (null, $"Пользователь «{query}» не найден в сохранённых сессиях записи.");
+
+        FindAccountsResponse found;
+        try
+        {
+            found = await _identity.FindAccountsAsync(query, cancellationToken);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Ошибка поиска пользователя обучения {Query} в IdentityService", query);
+            return (null, "Сервис пользователей временно недоступен. Попробуйте позже.");
+        }
+
+        var explicitPlatform = AccountQuery.DetectExplicitPlatform(query);
+        var candidates = explicitPlatform is null
+            ? found.Accounts
+            : found.Accounts
+                .Where(a => string.Equals(a.Platform, explicitPlatform, StringComparison.OrdinalIgnoreCase))
+                .ToArray();
+
+        var people = AccountPeople.Group(candidates);
+        if (people.Count == 0)
+            return (null, $"Пользователь «{query}» не найден в сохранённых сессиях записи.");
+        if (people.Count > 1)
+        {
+            var variants = string.Join(", ", people.Select(person => AccountPeople.Describe(person)));
+            return (null, $"Найдено несколько пользователей: {variants}. Укажите точнее.");
+        }
+
+        var accounts = new List<AccountDto>(people[0]);
+        var representative = AccountPeople.Representative(people[0], Platforms.Discord);
+        try
+        {
+            var profile = await _identity.GetProfileAsync(
+                representative.Platform,
+                representative.ExternalId,
+                cancellationToken);
+            if (profile is not null)
+            {
+                accounts.Add(profile.Account);
+                accounts.AddRange(profile.LinkedAccounts);
+            }
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Не удалось загрузить профиль пользователя обучения {Query}", query);
+        }
+
+        var recordedById = sessions
+            .Select(s => s.User)
+            .GroupBy(u => u.UserId)
+            .ToDictionary(
+                g => g.Key,
+                g => g.OrderBy(u => u.Username, StringComparer.Ordinal).First());
+        var matchedIds = accounts
+            .Where(a => string.Equals(Platforms.Normalize(a.Platform), Platforms.Discord, StringComparison.OrdinalIgnoreCase))
+            .Select(a => ulong.TryParse(a.ExternalId, out var id) ? id : 0UL)
+            .Where(id => id != 0 && recordedById.ContainsKey(id))
+            .Distinct()
+            .ToList();
+
+        if (matchedIds.Count == 0)
+            return (null, $"У пользователя «{query}» нет сохранённых сессий записи.");
+        if (matchedIds.Count > 1)
+        {
+            var variants = string.Join(", ", matchedIds.Select(id => $"{recordedById[id].Username} ({id})"));
+            return (null, $"Найдено несколько пользователей с записями: {variants}. Укажите Discord ID.");
+        }
+
+        return (recordedById[matchedIds[0]], null);
+    }
+
     private static List<SessionUser> ResolveUsers(
         List<RecordedSession> sessions,
-        string query)
+        ParsedAccountQuery query)
     {
-        var idQuery = ExtractUserId(query);
-        if (idQuery is not null)
+        if (query.Kind == AccountQueryKind.ExternalId)
         {
             return sessions
-                .Where(s => s.User.UserId.ToString() == idQuery)
+                .Where(s => s.User.UserId.ToString() == query.Value)
                 .Select(s => s.User)
                 .DistinctBy(u => u.UserId)
                 .ToList();
         }
 
-        var name = query.TrimStart('@');
+        var normalized = AccountQuery.NormalizeUsername(query.Value);
         var byUsername = sessions
-            .Where(s => string.Equals(s.User.Username, name, StringComparison.OrdinalIgnoreCase))
+            .Where(s => string.Equals(
+                AccountQuery.NormalizeUsername(s.User.Username),
+                normalized,
+                StringComparison.Ordinal))
             .Select(s => s.User)
             .DistinctBy(u => u.UserId)
             .ToList();
@@ -490,20 +626,13 @@ public sealed class VoiceTrainingService
             return byUsername;
 
         return sessions
-            .Where(s => string.Equals(s.User.DisplayName, name, StringComparison.OrdinalIgnoreCase))
+            .Where(s => string.Equals(
+                AccountQuery.NormalizeUsername(s.User.DisplayName),
+                normalized,
+                StringComparison.Ordinal))
             .Select(s => s.User)
             .DistinctBy(u => u.UserId)
             .ToList();
-    }
-
-    private static string? ExtractUserId(string query)
-    {
-        var match = Regex.Match(query, @"^<@!?(\d+)>$");
-        if (match.Success)
-            return match.Groups[1].Value;
-
-        var trimmed = query.Trim();
-        return trimmed.All(char.IsDigit) && trimmed.Length > 0 ? trimmed : null;
     }
 
     private async Task<List<VoiceTrainingStatusDto>> ReadStatusesAsync(CancellationToken cancellationToken)
