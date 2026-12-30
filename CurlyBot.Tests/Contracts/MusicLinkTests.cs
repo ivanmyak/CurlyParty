@@ -46,6 +46,41 @@ public sealed class MusicLinkTests
         Assert.Equal(expected, MusicLink.IsYandexMusicUrl(input));
     }
 
+    [Theory]
+    [InlineData("https://music.yandex.ru/playlists/ps.37d1129e-85eb-4c2e-94b3-dc8d3db8c66f?utm_source=desktop", "https://music.yandex.ru/playlists/ps.37d1129e-85eb-4c2e-94b3-dc8d3db8c66f?utm_source=desktop")]
+    [InlineData("вот трек https://youtu.be/dQw4w9WgXcQ.", "https://youtu.be/dQw4w9WgXcQ")]
+    [InlineData("(https://music.yandex.com/album/123/track/456)", "https://music.yandex.com/album/123/track/456")]
+    [InlineData("music.yandex.ru/album/32789283/track/129883993", "https://music.yandex.ru/album/32789283/track/129883993")]
+    [InlineData("youtube.com/watch?v=abc123", "https://youtube.com/watch?v=abc123")]
+    public void TryExtractSupportedLink_FindsNormalizedLink(string input, string expected)
+    {
+        Assert.True(MusicLink.TryExtractSupportedLink(input, out var link));
+        Assert.Equal(expected, link);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("просто текст без ссылок")]
+    [InlineData("https://example.com/song")]
+    [InlineData("spotify:track:123")]
+    public void TryExtractSupportedLink_ReturnsFalseForUnsupportedText(string? input)
+    {
+        Assert.False(MusicLink.TryExtractSupportedLink(input, out var link));
+        Assert.Equal(string.Empty, link);
+    }
+
+    [Theory]
+    [InlineData("https://example.com/song", true)]
+    [InlineData("example.com/song", true)]
+    [InlineData("https://youtu.be/dQw4w9WgXcQ", true)]
+    [InlineData("https://example.com/song текст", false)]
+    [InlineData("просто текст", false)]
+    [InlineData(null, false)]
+    public void IsSingleLinkMessage_DetectsSingleUrlToken(string? input, bool expected)
+    {
+        Assert.Equal(expected, MusicLink.IsSingleLinkMessage(input));
+    }
+
     [Fact]
     public void Shuffle_ReturnsPermutationWithoutChangingSource()
     {

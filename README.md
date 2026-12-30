@@ -265,6 +265,10 @@ Host=postgresdb;Port=5432;Database=curlypartydb;Username=curlyparty;Password=cur
   `Music__MaxPlaylistItems` (100), `Music__StreamStartTimeoutSeconds` (60),
   `Music__TrackTimeoutSeconds` (1800), `Music__FadeOutMilliseconds` (1500),
   `Music__SuspendTimeoutSeconds` (10), `Music__StatePath` (`Data/music-queue.json`).
+  Ссылку YouTube или Яндекс.Музыки можно также прислать боту в личные сообщения:
+  он попробует воспроизвести её как `/play_this` в голосовом канале, где вы
+  находитесь (или в резервном канале «Житьё-Бытьё» на сервере с ботом), и
+  ответит в ЛС. Обычные текстовые сообщения в ЛС по-прежнему озвучиваются.
   Очередь, текущий трек, история и состояние сохраняются в этот JSON-файл после
   каждого изменения и восстанавливаются после перезапуска бота или контейнера;
   в compose каталог `Data` смонтирован с хоста, поэтому очередь переживает и

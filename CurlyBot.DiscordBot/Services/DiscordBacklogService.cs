@@ -23,6 +23,7 @@ public sealed class DiscordBacklogService : IDisposable
 
     private readonly DiscordSocketClient _client;
     private readonly IVoiceQueue _voiceQueue;
+    private readonly PlayThisRequestService _playRequests;
     private readonly ILogger<DiscordBacklogService> _logger;
     private readonly string _statePath;
     private readonly DateTimeOffset _startedAt = DateTimeOffset.UtcNow;
@@ -33,16 +34,19 @@ public sealed class DiscordBacklogService : IDisposable
     /// <summary>Подписывается на события Discord и загружает сохранённое состояние.</summary>
     /// <param name="client">Клиент Discord.</param>
     /// <param name="voiceQueue">Очередь озвучки.</param>
+    /// <param name="playRequests">Сервис воспроизведения музыки по ссылке из ЛС.</param>
     /// <param name="configuration">Конфигурация приложения.</param>
     /// <param name="logger">Журнал службы.</param>
     public DiscordBacklogService(
         DiscordSocketClient client,
         IVoiceQueue voiceQueue,
+        PlayThisRequestService playRequests,
         IConfiguration configuration,
         ILogger<DiscordBacklogService> logger)
     {
         _client = client;
         _voiceQueue = voiceQueue;
+        _playRequests = playRequests;
         _logger = logger;
 
         var configuredPath = configuration["Discord:StateFile"];
@@ -177,11 +181,16 @@ public sealed class DiscordBacklogService : IDisposable
                 new RequestOptions { RetryMode = RetryMode.AlwaysRetry }) as SocketUser;
 
         if (author is not null)
-            await _voiceQueue.EnqueueDirectMessageAsync(author, message.Content, forceDM: true);
+        {
+            if (!await TryHandleLinkAsync(channel, author, message.Content))
+                await _voiceQueue.EnqueueDirectMessageAsync(author, message.Content, forceDM: true);
+        }
         else
+        {
             _logger.LogWarning(
                 "[DISCORDBACKLOG] Не удалось найти пользователя {UserId} для озвучки",
                 message.Author.Id);
+        }
     }
 
     private async Task OnMessageReceivedAsync(SocketMessage message)
@@ -200,12 +209,43 @@ public sealed class DiscordBacklogService : IDisposable
             return;
         }
 
+        if (await TryHandleLinkAsync(dm, message.Author, message.Content))
+            return;
+
         _logger.LogInformation(
             "[DISCORDDM] Озвучка сообщения от {Author}: {Text}",
             message.Author.Username,
             message.Content);
 
         await _voiceQueue.EnqueueDirectMessageAsync(message.Author, message.Content, forceDM: true);
+    }
+
+    private async Task<bool> TryHandleLinkAsync(IMessageChannel channel, SocketUser author, string content)
+    {
+        DirectMessageLinkResult result;
+        try
+        {
+            result = await _playRequests.TryHandleDirectMessageLinkAsync(author, channel, content);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "[DISCORDDM] Не удалось обработать ссылку из ЛС от {Author}", author.Username);
+            result = new DirectMessageLinkResult(true, "Не удалось обработать ссылку. Попробуйте позже.");
+        }
+
+        if (!result.Handled)
+            return false;
+
+        try
+        {
+            await channel.SendMessageAsync(result.Message);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "[DISCORDDM] Не удалось отправить ответ на ссылку в ЛС");
+        }
+
+        return true;
     }
 
     private void RememberUser(ulong userId)

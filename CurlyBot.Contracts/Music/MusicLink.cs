@@ -1,3 +1,5 @@
+using System.Text.RegularExpressions;
+
 namespace CurlyBot.Contracts.Music;
 
 /// <summary>
@@ -5,6 +7,16 @@ namespace CurlyBot.Contracts.Music;
 /// </summary>
 public static class MusicLink
 {
+    private static readonly Regex HttpUrlRegex = new(
+        @"https?://[^\s<>""']+",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    private static readonly char[] LinkEdgeChars =
+    {
+        ' ', '\t', '\r', '\n', '"', '\'', '<', '>', '(', ')', '[', ']', '{', '}',
+        ',', '.', ';', ':', '!', '?', '«', '»'
+    };
+
     private static readonly HashSet<string> YouTubeHosts = new(StringComparer.OrdinalIgnoreCase)
     {
         "youtube.com",
@@ -87,6 +99,95 @@ public static class MusicLink
             return false;
 
         return YandexMusicHosts.Contains(uri.Host);
+    }
+
+    /// <summary>
+    ///     Ищет в тексте первую ссылку поддерживаемого музыкального сервиса.
+    /// </summary>
+    /// <param name="text">Текст сообщения или строка со ссылкой.</param>
+    /// <param name="link">Нормализованная ссылка при успехе.</param>
+    /// <returns><c>true</c>, если найдена поддерживаемая ссылка.</returns>
+    public static bool TryExtractSupportedLink(string? text, out string link)
+    {
+        link = string.Empty;
+        if (string.IsNullOrWhiteSpace(text))
+            return false;
+
+        foreach (Match match in HttpUrlRegex.Matches(text))
+        {
+            var candidate = TrimLinkEdges(match.Value);
+            if (TryNormalize(candidate, out var normalized))
+            {
+                link = normalized;
+                return true;
+            }
+        }
+
+        foreach (var token in text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries))
+        {
+            if (token.Contains("://", StringComparison.Ordinal))
+                continue;
+
+            var candidate = TrimLinkEdges(token);
+            if (!LooksLikeWebLink(candidate))
+                continue;
+
+            if (TryNormalize(candidate, out var normalized))
+            {
+                link = normalized;
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    ///     Проверяет, что всё сообщение целиком является одной веб-ссылкой.
+    /// </summary>
+    /// <param name="text">Текст сообщения.</param>
+    /// <returns><c>true</c>, если сообщение состоит только из одной ссылки.</returns>
+    public static bool IsSingleLinkMessage(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text))
+            return false;
+
+        var trimmed = text.Trim();
+        if (trimmed.Any(char.IsWhiteSpace))
+            return false;
+
+        var candidate = TrimLinkEdges(trimmed);
+        if (!LooksLikeWebLink(candidate))
+            return false;
+
+        var value = candidate.Contains("://", StringComparison.Ordinal)
+            ? candidate
+            : "https://" + candidate;
+        if (!Uri.TryCreate(value, UriKind.Absolute, out var uri))
+            return false;
+
+        return (string.Equals(uri.Scheme, Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase)) &&
+               !string.IsNullOrEmpty(uri.Host);
+    }
+
+    private static string TrimLinkEdges(string value)
+        => value.Trim(LinkEdgeChars);
+
+    private static bool LooksLikeWebLink(string token)
+    {
+        if (string.IsNullOrEmpty(token))
+            return false;
+
+        if (token.Contains("://", StringComparison.Ordinal))
+            return true;
+
+        var slash = token.IndexOf('/');
+        var host = slash >= 0 ? token[..slash] : token;
+        if (host.Length < 3 || host.Contains('@'))
+            return false;
+
+        return host.Contains('.') && !host.StartsWith('.') && !host.EndsWith('.');
     }
 }
 

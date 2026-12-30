@@ -88,6 +88,7 @@ internal class Program
                 services.AddSingleton<YandexMusicResolver>();
                 services.AddSingleton<VoiceConnectionManager>();
                 services.AddSingleton<MusicPlayerService>();
+                services.AddSingleton<PlayThisRequestService>();
                 services.AddSingleton<BotVoiceMoveHandler>();
                 services.AddSingleton<MoveUserManager>();
                 services.AddSingleton<LoggingService>();
@@ -120,7 +121,6 @@ internal class Program
         host.Services.GetRequiredService<BotVoiceMoveHandler>();
         host.Services.GetRequiredService<MoveUserManager>();
         host.Services.GetRequiredService<LoggingService>();
-        host.Services.GetRequiredService<DiscordBacklogService>();
         host.Services.GetRequiredService<VoiceRecordingService>();
 
         client.Log += (msg) =>
@@ -145,6 +145,10 @@ internal class Program
             await interactions.RegisterCommandsGloballyAsync();
             music.RestorePersistedState();
         };
+
+        // Служба догоняющих ЛС подписывается на Ready после восстановления очередей:
+        // ссылка из отставшего личного сообщения не должна попасть в очередь до восстановления.
+        host.Services.GetRequiredService<DiscordBacklogService>();
 
         client.InteractionCreated += async (interaction) =>
         {
