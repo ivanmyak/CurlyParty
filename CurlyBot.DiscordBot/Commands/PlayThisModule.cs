@@ -35,7 +35,7 @@ public class PlayThisModule : InteractionModuleBase<SocketInteractionContext>
     ///     если не указан — канал отправителя команды.
     /// </param>
     /// <returns>Задача выполнения команды.</returns>
-    [SlashCommand("play_this", "Воспроизвести аудио из ссылки YouTube или Яндекс.Музыки (трек, альбом или плейлист) в голосовом канале")]
+    [SlashCommand("play_this", "Воспроизвести аудио из ссылки YouTube или Яндекс.Музыки в голосовом канале")]
     public async Task PlayThisAsync(
         [Summary("audiolink", "Ссылка YouTube или Яндекс.Музыки на трек, альбом или плейлист")]
         string audiolink,
