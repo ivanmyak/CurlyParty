@@ -76,4 +76,114 @@ public static class AccountPeople
 
         return $"{representative.DisplayName} (@{representative.Username}) — {platforms}";
     }
+
+    /// <summary>
+    ///     Форматирует человека одной строкой для компактного списка выбора:
+    ///     основное имя и перечень связанных аккаунтов с платформенными подписями,
+    ///     например «Иваний Владимирович (ДС: "Иван"@curly_fox | ТГ: "Иван Мяк"@ivanmyak)».
+    /// </summary>
+    /// <param name="person">Аккаунты одного человека.</param>
+    /// <param name="preferredPlatform">Платформа, чьё имя использовать, если основное имя не задано.</param>
+    /// <param name="primaryName">
+    ///     Основное имя для начала строки, например ник участника на сервере;
+    ///     пустое значение — берётся отображаемое имя представителя.
+    /// </param>
+    /// <param name="displayNames">
+    ///     Необязательные замены отображаемых имён по ключу из <see cref="AccountQuery.ToReference" />,
+    ///     например глобальное имя участника Discord вместо серверного ника.
+    /// </param>
+    /// <returns>Строка выбора с основным именем и всеми связанными аккаунтами.</returns>
+    public static string FormatChoice(
+        IReadOnlyList<AccountDto> person,
+        string? preferredPlatform = null,
+        string? primaryName = null,
+        IReadOnlyDictionary<string, string>? displayNames = null)
+    {
+        if (person.Count == 0)
+            return string.Empty;
+
+        var representative = Representative(person, preferredPlatform);
+        var header = !string.IsNullOrWhiteSpace(primaryName)
+            ? primaryName.Trim()
+            : representative.DisplayName.Trim();
+        if (header.Length == 0)
+            header = representative.Username.Trim().TrimStart('@');
+
+        var parts = person
+            .OrderBy(account => PlatformOrder(account.Platform))
+            .Select(account => FormatAccount(account, displayNames));
+
+        return $"{header} ({string.Join(" | ", parts)})";
+    }
+
+    /// <summary>
+    ///     Проверяет, подходит ли человек под живой поисковый запрос без учёта регистра.
+    ///     Сравнение учитывает отображаемые имена, ники, идентификаторы всех связанных
+    ///     аккаунтов, а также дополнительные имена (например, ник и глобальное имя участника сервера).
+    /// </summary>
+    /// <param name="person">Аккаунты одного человека.</param>
+    /// <param name="query">Введённый пользователем текст; пустой запрос подходит всем.</param>
+    /// <param name="extraNames">Дополнительные имена для поиска, не входящие в аккаунты.</param>
+    /// <returns><see langword="true" />, если хотя бы одно поле содержит запрос.</returns>
+    public static bool Matches(
+        IReadOnlyList<AccountDto> person,
+        string? query,
+        IEnumerable<string?>? extraNames = null)
+    {
+        var normalizedQuery = AccountQuery.NormalizeUsername(query);
+        if (normalizedQuery.Length == 0)
+            return true;
+
+        foreach (var account in person)
+        {
+            if (MatchesText(account.DisplayName, normalizedQuery) ||
+                MatchesText(account.Username, normalizedQuery) ||
+                MatchesText(account.ExternalId, normalizedQuery))
+                return true;
+        }
+
+        if (extraNames is not null)
+        {
+            foreach (var name in extraNames)
+            {
+                if (MatchesText(name, normalizedQuery))
+                    return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static string FormatAccount(AccountDto account, IReadOnlyDictionary<string, string>? displayNames)
+    {
+        var displayName = account.DisplayName;
+        if (displayNames is not null &&
+            displayNames.TryGetValue(AccountQuery.ToReference(account), out var replacement) &&
+            !string.IsNullOrWhiteSpace(replacement))
+        {
+            displayName = replacement;
+        }
+
+        displayName = displayName.Trim();
+        var username = account.Username.Trim();
+        var usernamePart = username.Length == 0
+            ? string.Empty
+            : username.StartsWith('@') ? username : "@" + username;
+        var displayPart = displayName.Length == 0 ? string.Empty : $"\"{displayName}\"";
+        var label = Platforms.ShortDisplayName(account.Platform);
+
+        return $"{label}: {displayPart}{usernamePart}";
+    }
+
+    private static int PlatformOrder(string platform)
+        => Platforms.Normalize(platform) switch
+        {
+            Platforms.Discord => 0,
+            Platforms.Telegram => 1,
+            _ => 2
+        };
+
+    private static bool MatchesText(string? value, string normalizedQuery)
+        => !string.IsNullOrWhiteSpace(value) &&
+           AccountQuery.NormalizeUsername(value).Contains(normalizedQuery, StringComparison.Ordinal);
 }

@@ -88,6 +88,25 @@ public sealed class IdentityStoreTests(PostgresFixture fixture) : IAsyncLifetime
     }
 
     [Fact]
+    public async Task SuggestAccounts_IncludesLinkedAccountsForMatchedPerson()
+    {
+        var telegram = await Store.UpsertAccountAsync(Platforms.Telegram, "t1", "ivanmyak", "Иван Мяк", default);
+        var discord = await Store.UpsertAccountAsync(Platforms.Discord, "d1", "curly_fox", "Иван Владимирович", default);
+        var force = await Store.ForceLinkAsync(telegram, discord, default);
+        Assert.Equal(LinkStatuses.Accepted, force.Status);
+
+        var byTelegramName = await Store.SuggestAccountsAsync("мяк", 10, default);
+        Assert.Equal(2, byTelegramName.Count);
+        Assert.Contains(byTelegramName, x => x.Platform == Platforms.Telegram && x.ExternalId == "t1");
+        Assert.Contains(byTelegramName, x => x.Platform == Platforms.Discord && x.ExternalId == "d1");
+
+        var byDiscordUsername = await Store.SuggestAccountsAsync("CURLY", 10, default);
+        Assert.Equal(2, byDiscordUsername.Count);
+        Assert.Contains(byDiscordUsername, x => x.Platform == Platforms.Telegram && x.ExternalId == "t1");
+        Assert.Contains(byDiscordUsername, x => x.Platform == Platforms.Discord && x.ExternalId == "d1");
+    }
+
+    [Fact]
     public async Task GetProfile_ReturnsLinkedAccountsAndUnlinkClearsGroup()
     {
         var telegram = await Store.UpsertAccountAsync(Platforms.Telegram, "t1", "ivan", "Иван", default);

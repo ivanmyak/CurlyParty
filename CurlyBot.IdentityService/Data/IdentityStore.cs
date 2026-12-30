@@ -188,6 +188,8 @@ public sealed class IdentityStore(NpgsqlDataSource dataSource, ILogger<IdentityS
     /// <summary>
     ///     Возвращает подсказки аккаунтов для автодополнения: при пустом запросе —
     ///     недавние контакты, иначе совпадения по нику и отображаемому имени.
+    ///     К найденным аккаунтам добавляются все их связанные аккаунты, чтобы
+    ///     интерфейс мог показать одного человека одной строкой.
     /// </summary>
     /// <param name="query">Введённый пользователем текст; пустая строка означает «недавние контакты».</param>
     /// <param name="limit">Максимальное количество подсказок (от 1 до 25).</param>
@@ -222,15 +224,44 @@ public sealed class IdentityStore(NpgsqlDataSource dataSource, ILogger<IdentityS
             LIMIT @limit;
             """;
 
-        await using var connection = await dataSource.OpenConnectionAsync(cancellationToken);
-        await using var command = new NpgsqlCommand(sql, connection);
-        command.Parameters.AddWithValue("query", normalized);
-        command.Parameters.AddWithValue("limit", limit);
-
         var result = new List<AccountRecord>();
-        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
-        while (await reader.ReadAsync(cancellationToken))
-            result.Add(MapAccount(reader));
+        await using var connection = await dataSource.OpenConnectionAsync(cancellationToken);
+        await using (var command = new NpgsqlCommand(sql, connection))
+        {
+            command.Parameters.AddWithValue("query", normalized);
+            command.Parameters.AddWithValue("limit", limit);
+
+            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+            while (await reader.ReadAsync(cancellationToken))
+                result.Add(MapAccount(reader));
+        }
+
+        var groupIds = result
+            .Where(x => x.LinkGroupId is not null)
+            .Select(x => x.LinkGroupId!.Value)
+            .Distinct()
+            .ToArray();
+        if (groupIds.Length == 0)
+            return result;
+
+        var linkedSql = $"""
+            SELECT {AccountColumns}
+            FROM platform_accounts
+            WHERE link_group_id = ANY(@group_ids)
+            ORDER BY platform;
+            """;
+        await using (var linkedCommand = new NpgsqlCommand(linkedSql, connection))
+        {
+            linkedCommand.Parameters.AddWithValue("group_ids", groupIds);
+            await using var reader = await linkedCommand.ExecuteReaderAsync(cancellationToken);
+            var seen = result.Select(x => x.Id).ToHashSet();
+            while (await reader.ReadAsync(cancellationToken))
+            {
+                var account = MapAccount(reader);
+                if (seen.Add(account.Id))
+                    result.Add(account);
+            }
+        }
 
         return result;
     }

@@ -49,4 +49,18 @@ public static class Platforms
             Telegram => "Telegram",
             _ => platform
         };
+
+    /// <summary>
+    ///     Возвращает короткую подпись платформы для компактных списков выбора.
+    ///     Для неизвестной платформы возвращает исходную строку.
+    /// </summary>
+    /// <param name="platform">Название или идентификатор платформы.</param>
+    /// <returns>Короткая подпись платформы («ДС», «ТГ») либо исходное значение.</returns>
+    public static string ShortDisplayName(string platform)
+        => Normalize(platform) switch
+        {
+            Discord => "ДС",
+            Telegram => "ТГ",
+            _ => platform
+        };
 }

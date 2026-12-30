@@ -60,6 +60,55 @@ public sealed class AccountPeopleTests
             AccountPeople.Describe(person, Platforms.Telegram));
     }
 
+    [Fact]
+    public void FormatChoice_MergesLinkedAccountsIntoOneLine()
+    {
+        var person = new[]
+        {
+            Account(Platforms.Telegram, "t1", "ivanmyak", "Иван Мяк"),
+            Account(Platforms.Discord, "d1", "curly_fox", "Иван Владимирович")
+        };
+
+        Assert.Equal(
+            "Иваний Владимирович (ДС: \"Иван Владимирович\"@curly_fox | ТГ: \"Иван Мяк\"@ivanmyak)",
+            AccountPeople.FormatChoice(person, Platforms.Discord, "Иваний Владимирович"));
+    }
+
+    [Fact]
+    public void FormatChoice_AppliesOverridesAndAvoidsDoubleAt()
+    {
+        var person = new[]
+        {
+            Account(Platforms.Discord, "d1", "@curly_fox", "Серверный ник")
+        };
+        var overrides = new Dictionary<string, string>
+        {
+            ["discord:d1"] = "Иван Владимирович"
+        };
+
+        Assert.Equal(
+            "Иваний Владимирович (ДС: \"Иван Владимирович\"@curly_fox)",
+            AccountPeople.FormatChoice(person, Platforms.Discord, "Иваний Владимирович", overrides));
+    }
+
+    [Fact]
+    public void Matches_IgnoresCaseAndYoAcrossAllNames()
+    {
+        var person = new[]
+        {
+            Account(Platforms.Discord, "d1", "curly_fox", "Иван Владимирович"),
+            Account(Platforms.Telegram, "t1", "ivanmyak", "Пётр")
+        };
+
+        Assert.True(AccountPeople.Matches(person, "CURLY"));
+        Assert.True(AccountPeople.Matches(person, "петр"));
+        Assert.True(AccountPeople.Matches(person, "ИВАН"));
+        Assert.True(AccountPeople.Matches(person, "иваний", new[] { "Иваний Владимирович" }));
+        Assert.True(AccountPeople.Matches(person, "d1"));
+        Assert.True(AccountPeople.Matches(person, ""));
+        Assert.False(AccountPeople.Matches(person, "сидоров"));
+    }
+
     private static AccountDto Account(
         string platform,
         string externalId,
