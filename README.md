@@ -264,8 +264,14 @@ Host=postgresdb;Port=5432;Database=curlypartydb;Username=curlyparty;Password=cur
   или `debug.env` как `Music__YandexToken=...`. Настройки лимитов и таймаутов:
   `Music__MaxPlaylistItems` (100), `Music__StreamStartTimeoutSeconds` (60),
   `Music__TrackTimeoutSeconds` (1800), `Music__FadeOutMilliseconds` (1500),
-  `Music__SuspendTimeoutSeconds` (10), `Music__StatePath` (`Data/music-queue.json`).
-  Ссылку YouTube или Яндекс.Музыки можно также прислать боту в личные сообщения:
+  `Music__SuspendTimeoutSeconds` (10), `Music__StatePath` (`Data/music-queue.json`),
+  `Music__AnnouncementLifetimeHours` (48), `Music__AnnouncementCleanupIntervalSeconds` (60),
+  `Music__AnnouncementStatePath` (`Data/music-announcements.json`).
+  Информационные сообщения о воспроизводимых треках («Сейчас играет» и ошибки
+  воспроизведения) публикуются в текстовый канал «Музыка» на сервере (если его
+  нет — в канал, где вызвана команда или ЛС) и автоматически удаляются через
+  двое суток; для удаления боту нужно право «Управление сообщениями» в этом
+  канале. Ссылку YouTube или Яндекс.Музыки можно также прислать боту в личные сообщения:
   он попробует воспроизвести её как `/play_this` в голосовом канале, где вы
   находитесь (или в резервном канале «Житьё-Бытьё» на сервере с ботом), и
   ответит в ЛС. Обычные текстовые сообщения в ЛС по-прежнему озвучиваются.

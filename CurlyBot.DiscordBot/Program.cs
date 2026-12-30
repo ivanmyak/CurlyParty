@@ -87,6 +87,7 @@ internal class Program
                 services.AddSingleton<YouTubeMusicResolver>();
                 services.AddSingleton<YandexMusicResolver>();
                 services.AddSingleton<VoiceConnectionManager>();
+                services.AddSingleton<MusicAnnouncementService>();
                 services.AddSingleton<MusicPlayerService>();
                 services.AddSingleton<PlayThisRequestService>();
                 services.AddSingleton<BotVoiceMoveHandler>();
@@ -117,6 +118,7 @@ internal class Program
         var linkHandler = host.Services.GetRequiredService<LinkInteractionHandler>();
 
         host.Services.GetRequiredService<VoiceConnectionManager>();
+        host.Services.GetRequiredService<MusicAnnouncementService>().Start();
         var music = host.Services.GetRequiredService<MusicPlayerService>();
         host.Services.GetRequiredService<BotVoiceMoveHandler>();
         host.Services.GetRequiredService<MoveUserManager>();

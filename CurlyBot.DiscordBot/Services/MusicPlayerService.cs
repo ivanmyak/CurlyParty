@@ -20,6 +20,7 @@ public sealed class MusicPlayerService
     private readonly DiscordSocketClient _client;
     private readonly MusicQueueStore _store;
     private readonly YandexMusicResolver _yandexMusic;
+    private readonly MusicAnnouncementService _announcements;
     private readonly ILogger<MusicPlayerService> _logger;
     private readonly string _ytDlpPath;
     private readonly int _musicStartTimeoutSeconds;
@@ -39,17 +40,20 @@ public sealed class MusicPlayerService
     /// <param name="connections">Менеджер голосовых подключений Discord.</param>
     /// <param name="client">Клиент Discord для поиска каналов при восстановлении очередей.</param>
     /// <param name="yandexMusic">Сервис получения аудиопотока Яндекс.Музыки.</param>
+    /// <param name="announcements">Сервис учёта и очистки сообщений о воспроизводимых треках.</param>
     /// <param name="logger">Журнал сервиса.</param>
     public MusicPlayerService(
         IConfiguration config,
         VoiceConnectionManager connections,
         DiscordSocketClient client,
         YandexMusicResolver yandexMusic,
+        MusicAnnouncementService announcements,
         ILogger<MusicPlayerService> logger)
     {
         _connections = connections;
         _client = client;
         _yandexMusic = yandexMusic;
+        _announcements = announcements;
         _logger = logger;
 
         var ytDlp = config["Music:YtDlpPath"];
@@ -1239,14 +1243,30 @@ public sealed class MusicPlayerService
         if (channel is null)
             return;
 
+        var target = ResolveAnnounceChannel(channel);
         try
         {
-            await channel.SendMessageAsync(message);
+            var sent = await target.SendMessageAsync(message);
+            if (target is IGuildChannel)
+                _announcements.Register(target.Id, sent.Id);
         }
         catch (Exception ex)
         {
             _logger.LogDebug(ex, "[VOICEMUSIC] Не удалось отправить сообщение о музыке");
         }
+    }
+
+    private static IMessageChannel ResolveAnnounceChannel(IMessageChannel channel)
+    {
+        if (channel is SocketGuildChannel guildChannel)
+        {
+            var musicChannel = guildChannel.Guild.TextChannels.FirstOrDefault(
+                c => c.Name.Equals("Музыка", StringComparison.OrdinalIgnoreCase));
+            if (musicChannel is not null)
+                return musicChannel;
+        }
+
+        return channel;
     }
 
     private static bool ApplyFade(byte[] buffer, int count, ref long processedBytes, long totalBytes)

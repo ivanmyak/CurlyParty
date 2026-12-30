@@ -48,6 +48,7 @@ public sealed record DirectMessageLinkResult(bool Handled, string Message);
 public sealed class PlayThisRequestService
 {
     private const string DefaultMusicChannelName = "Житьё-Бытьё";
+    private const string MusicTextChannelName = "Музыка";
 
     private readonly DiscordSocketClient _client;
     private readonly MusicPlayerService _music;
@@ -214,7 +215,7 @@ public sealed class PlayThisRequestService
         var result = await _music.EnqueueAsync(
             channel,
             tracks,
-            announceChannel,
+            ResolveAnnounceChannel(guild, announceChannel),
             caller.DisplayName,
             playlist.Title,
             mode);
@@ -316,6 +317,13 @@ public sealed class PlayThisRequestService
             new PlayThisRequestOptions(),
             cancellationToken);
         return new DirectMessageLinkResult(true, result.Message);
+    }
+
+    private static IMessageChannel? ResolveAnnounceChannel(SocketGuild guild, IMessageChannel? fallback)
+    {
+        var musicChannel = guild.TextChannels.FirstOrDefault(
+            c => c.Name.Equals(MusicTextChannelName, StringComparison.OrdinalIgnoreCase));
+        return musicChannel ?? fallback;
     }
 
     private (SocketGuild Guild, SocketGuildUser Caller)? FindGuildContext(ulong userId)
