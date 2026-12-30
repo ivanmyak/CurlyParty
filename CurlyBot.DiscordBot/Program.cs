@@ -94,6 +94,7 @@ internal class Program
                 services.AddSingleton<MoveUserManager>();
                 services.AddSingleton<LoggingService>();
                 services.AddSingleton<LinkInteractionHandler>();
+                services.AddSingleton<ChannelCleanService>();
 
                 services.AddSingleton<ITranslate, TranslationService>();
                 services.AddSingleton<IVoiceQueue, VoiceQueueService>();
