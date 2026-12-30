@@ -1,18 +1,15 @@
 using Discord;
 using Discord.WebSocket;
-using CurlyBot.DiscordBot.Interfaces;
 
 namespace CurlyBot.DiscordBot.Services
 {
     internal class MoveUserManager
     {
         private readonly DiscordSocketClient _client;
-        private readonly IVoiceQueue _voiceQueue;
 
-        public MoveUserManager(DiscordSocketClient client, IVoiceQueue voiceQueue)
+        public MoveUserManager(DiscordSocketClient client)
         {
             _client = client;
-            _voiceQueue = voiceQueue;
 
             _client.PresenceUpdated += OnPresenceUpdatedAsync;
         }
@@ -42,13 +39,11 @@ namespace CurlyBot.DiscordBot.Services
                 {
                     await MoveUserAsync(guildUser, huntChannel,
                         $"Вы запустили {currentActivity.Name}, поэтому были перемещены в {huntChannel.Name}.");
-                    await _voiceQueue.EnqueueJoinAsync(huntChannel, guildUser.Nickname ?? guildUser.Username, currentActivity.Name);
                 }
                 else
                 {
                     await MoveUserAsync(guildUser, otherGamesChannel,
                         $"Вы запустили {currentActivity.Name}, поэтому были перемещены в {otherGamesChannel.Name}.");
-                    await _voiceQueue.EnqueueJoinAsync(otherGamesChannel, guildUser.Nickname ?? guildUser.Username, currentActivity.Name);
                 }
             }
             else if (guildUser.VoiceChannel == otherGamesChannel &&
@@ -56,19 +51,16 @@ namespace CurlyBot.DiscordBot.Services
             {
                 await MoveUserAsync(guildUser, huntChannel,
                     $"Вы запустили {currentActivity?.Name ?? "Не распознали"}, поэтому были перемещены в {huntChannel.Name}.");
-                await _voiceQueue.EnqueueJoinAsync(huntChannel, guildUser.Nickname ?? guildUser.Username, currentActivity?.Name ?? "");
             }
             else if (guildUser.VoiceChannel == otherGamesChannel && currentActivity == null && previousActivity != null)
             {
                 await MoveUserAsync(guildUser, idleChannel,
                     $"Вы завершили {previousActivity.Name}, поэтому были перемещены в {idleChannel.Name}.");
-                await _voiceQueue.EnqueueJoinAsync(idleChannel, guildUser.Nickname ?? guildUser.Username, "");
             }
             else if (guildUser.VoiceChannel == huntChannel && currentActivity == null && previousActivity != null)
             {
                 await MoveUserAsync(guildUser, idleChannel,
                     $"Вы завершили {previousActivity.Name}, поэтому были перемещены в {idleChannel.Name}");
-                await _voiceQueue.EnqueueJoinAsync(idleChannel, guildUser.Nickname ?? guildUser.Username, "");
             }
         }
 

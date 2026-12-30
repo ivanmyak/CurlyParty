@@ -91,6 +91,7 @@ internal class Program
                 services.AddSingleton<MusicPlayerService>();
                 services.AddSingleton<PlayThisRequestService>();
                 services.AddSingleton<BotVoiceMoveHandler>();
+                services.AddSingleton<VoiceJoinGreetingHandler>();
                 services.AddSingleton<MoveUserManager>();
                 services.AddSingleton<LoggingService>();
                 services.AddSingleton<LinkInteractionHandler>();
@@ -122,6 +123,7 @@ internal class Program
         host.Services.GetRequiredService<MusicAnnouncementService>().Start();
         var music = host.Services.GetRequiredService<MusicPlayerService>();
         host.Services.GetRequiredService<BotVoiceMoveHandler>();
+        host.Services.GetRequiredService<VoiceJoinGreetingHandler>();
         host.Services.GetRequiredService<MoveUserManager>();
         host.Services.GetRequiredService<LoggingService>();
         host.Services.GetRequiredService<VoiceRecordingService>();
