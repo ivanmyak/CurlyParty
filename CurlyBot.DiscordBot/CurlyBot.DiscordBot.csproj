@@ -12,6 +12,10 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <InternalsVisibleTo Include="CurlyBot.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
     <PackageReference Include="Discord.Net.Commands" Version="3.20.2-nightly.20261220.928" />
     <PackageReference Include="Discord.Net.Core" Version="3.20.2-nightly.20261220.928" />
     <PackageReference Include="Discord.Net.Interactions" Version="3.20.2-nightly.20261220.928" />

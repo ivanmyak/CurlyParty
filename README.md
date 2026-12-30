@@ -223,6 +223,7 @@ Host=postgresdb;Port=5432;Database=curlypartydb;Username=curlyparty;Password=cur
 | `Music__FadeOutMilliseconds` | Длительность плавного затухания при `/play_this` с `play_now` (1500) |
 | `Music__SuspendTimeoutSeconds` | Сколько ждать остановки музыкального потока перед озвучкой (10) |
 | `Music__StatePath` | Файл сохранения музыкальной очереди (`Data/music-queue.json`) |
+| `Music__YandexToken` | OAuth-токен Яндекс.Музыки для полного воспроизведения треков (без него отдаются 30-секундные превью) |
 | `Telegram__MaxTextLength` | Максимальная длина текста для Telegram |
 
 ## Команды
@@ -239,7 +240,8 @@ Host=postgresdb;Port=5432;Database=curlypartydb;Username=curlyparty;Password=cur
   `natasha`, `ruslan` и обученные голоса, например `curlyfox`; можно указать и
   файл модели `ru_RU-curlyfox-medium.onnx`.
 - `/play_this <audiolink> [random_play] [play_now] [play_next] [main_user]` —
-  воспроизвести аудио из ссылки YouTube (ролик или плейлист) в голосовом канале.
+  воспроизвести аудио из ссылки YouTube (ролик или плейлист) или Яндекс.Музыки
+  (трек, альбом или плейлист) в голосовом канале.
   `random_play` (по умолчанию `true`) перемешивает треки плейлиста. `play_now`
   (по умолчанию `false`) плавно сводит текущий звук в ноль и сразу запускает
   новый материал, параллельно подготавливая его поток. `play_next` (по
@@ -250,7 +252,16 @@ Host=postgresdb;Port=5432;Database=curlypartydb;Username=curlyparty;Password=cur
   ни другой не в голосе — бот подключается к каналу по умолчанию
   «Житьё-Бытьё» и играет там. Аудио извлекается через `yt-dlp` и декодируется
   `ffmpeg`; видеотрансляция (Go Live) в Discord.Net не поддерживается, поэтому
-  воспроизводится только звук. Настройки лимитов и таймаутов:
+  воспроизводится только звук. Для Яндекс.Музыки поддерживаются ссылки
+  `music.yandex.ru` (и зеркал `.com`, `.kz`, `.ua`, `.by`) на трек
+  (`/album/.../track/...`, `/track/...`), альбом (`/album/...`) и плейлист
+  (`/playlists/<uuid>`, `/users/<логин>/playlists/<id>`); метаданные и поток
+  берутся через `api.music.yandex.net`. Без `Music__YandexToken` Яндекс.Музыка
+  отдаёт только 30-секундные превью; токен аккаунта с Плюсом даёт полные треки.
+  Токен можно получить по ссылке
+  `https://oauth.yandex.ru/authorize?response_type=token&client_id=23cabbbdc6cd418abb4b39c32c41195d`
+  (скопировать `access_token` из адреса после редиректа) и прописать в `env.env`
+  или `debug.env` как `Music__YandexToken=...`. Настройки лимитов и таймаутов:
   `Music__MaxPlaylistItems` (100), `Music__StreamStartTimeoutSeconds` (60),
   `Music__TrackTimeoutSeconds` (1800), `Music__FadeOutMilliseconds` (1500),
   `Music__SuspendTimeoutSeconds` (10), `Music__StatePath` (`Data/music-queue.json`).

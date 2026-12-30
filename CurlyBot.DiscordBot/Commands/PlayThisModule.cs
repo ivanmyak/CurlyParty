@@ -12,8 +12,8 @@ using Microsoft.Extensions.Logging;
 namespace CurlyBot.DiscordBot.Commands;
 
 /// <summary>
-///     Команда <c>/play_this</c>: воспроизводит аудио из ссылки YouTube (ролик или плейлист)
-///     в голосовом канале отправителя или указанного пользователя.
+///     Команда <c>/play_this</c>: воспроизводит аудио из ссылки YouTube или Яндекс.Музыки
+///     (ролик/трек, альбом или плейлист) в голосовом канале отправителя или указанного пользователя.
 /// </summary>
 public class PlayThisModule : InteractionModuleBase<SocketInteractionContext>
 {
@@ -23,6 +23,7 @@ public class PlayThisModule : InteractionModuleBase<SocketInteractionContext>
     private readonly IdentityServiceClient _identity;
     private readonly IdentityUserResolver _userResolver;
     private readonly YouTubeMusicResolver _musicResolver;
+    private readonly YandexMusicResolver _yandexMusicResolver;
     private readonly ILogger<PlayThisModule> _logger;
 
     /// <summary>Создаёт модуль команды воспроизведения музыки.</summary>
@@ -30,23 +31,26 @@ public class PlayThisModule : InteractionModuleBase<SocketInteractionContext>
     /// <param name="identity">Клиент IdentityService для поиска пользователей.</param>
     /// <param name="userResolver">Общий поиск пользователя по запросу (как в /talk).</param>
     /// <param name="musicResolver">Сервис разбора ссылок YouTube через yt-dlp.</param>
+    /// <param name="yandexMusicResolver">Сервис разбора ссылок Яндекс.Музыки через API.</param>
     /// <param name="logger">Журнал бота.</param>
     public PlayThisModule(
         MusicPlayerService music,
         IdentityServiceClient identity,
         IdentityUserResolver userResolver,
         YouTubeMusicResolver musicResolver,
+        YandexMusicResolver yandexMusicResolver,
         ILogger<PlayThisModule> logger)
     {
         _music = music;
         _identity = identity;
         _userResolver = userResolver;
         _musicResolver = musicResolver;
+        _yandexMusicResolver = yandexMusicResolver;
         _logger = logger;
     }
 
-    /// <summary>Запускает воспроизведение ссылки YouTube в голосовом канале.</summary>
-    /// <param name="audiolink">Ссылка YouTube на видео, аудио или плейлист.</param>
+    /// <summary>Запускает воспроизведение ссылки YouTube или Яндекс.Музыки в голосовом канале.</summary>
+    /// <param name="audiolink">Ссылка YouTube или Яндекс.Музыки на трек, альбом или плейлист.</param>
     /// <param name="randomPlay">
     ///     Перемешивать ли треки плейлиста; по умолчанию <c>true</c>.
     /// </param>
@@ -61,9 +65,9 @@ public class PlayThisModule : InteractionModuleBase<SocketInteractionContext>
     ///     если не указан — канал отправителя команды.
     /// </param>
     /// <returns>Задача выполнения команды.</returns>
-    [SlashCommand("play_this", "Воспроизвести аудио из ссылки YouTube (видео или плейлист) в голосовом канале")]
+    [SlashCommand("play_this", "Воспроизвести аудио из ссылки YouTube или Яндекс.Музыки (трек, альбом или плейлист) в голосовом канале")]
     public async Task PlayThisAsync(
-        [Summary("audiolink", "Ссылка YouTube на видео, аудио или плейлист")]
+        [Summary("audiolink", "Ссылка YouTube или Яндекс.Музыки на трек, альбом или плейлист")]
         string audiolink,
         [Summary("random_play", "Перемешивать треки плейлиста (по умолчанию true)")]
         bool randomPlay = true,
@@ -86,7 +90,7 @@ public class PlayThisModule : InteractionModuleBase<SocketInteractionContext>
         if (!MusicLink.TryNormalize(audiolink, out var normalizedLink))
         {
             await FollowupAsync(
-                "Поддерживаются только ссылки YouTube (youtube.com, youtu.be, music.youtube.com).",
+                "Поддерживаются ссылки YouTube (youtube.com, youtu.be, music.youtube.com) и Яндекс.Музыки (music.yandex.ru).",
                 ephemeral: true);
             return;
         }
@@ -168,7 +172,9 @@ public class PlayThisModule : InteractionModuleBase<SocketInteractionContext>
         MusicPlaylist playlist;
         try
         {
-            playlist = await _musicResolver.ResolveAsync(normalizedLink);
+            playlist = MusicLink.IsYandexMusicUrl(normalizedLink)
+                ? await _yandexMusicResolver.ResolveAsync(normalizedLink)
+                : await _musicResolver.ResolveAsync(normalizedLink);
         }
         catch (Exception ex)
         {

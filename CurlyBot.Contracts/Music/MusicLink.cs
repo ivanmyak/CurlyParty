@@ -1,7 +1,7 @@
 namespace CurlyBot.Contracts.Music;
 
 /// <summary>
-///     Проверка и нормализация ссылок YouTube для команды <c>/play_this</c>.
+///     Проверка и нормализация ссылок YouTube и Яндекс.Музыки для команды <c>/play_this</c>.
 /// </summary>
 public static class MusicLink
 {
@@ -16,8 +16,17 @@ public static class MusicLink
         "youtu.be"
     };
 
+    private static readonly HashSet<string> YandexMusicHosts = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "music.yandex.ru",
+        "music.yandex.com",
+        "music.yandex.kz",
+        "music.yandex.ua",
+        "music.yandex.by"
+    };
+
     /// <summary>
-    ///     Проверяет, что ссылка ведёт на YouTube, и приводит её к абсолютному URL.
+    ///     Проверяет, что ссылка ведёт на поддерживаемый музыкальный сервис, и приводит её к абсолютному URL.
     ///     Ссылку без схемы (<c>youtu.be/...</c>) дополняет <c>https://</c>.
     /// </summary>
     /// <param name="raw">Введённая пользователем ссылка.</param>
@@ -40,6 +49,15 @@ public static class MusicLink
             !string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
             return false;
 
+        if (YandexMusicHosts.Contains(uri.Host))
+        {
+            if (string.IsNullOrEmpty(uri.AbsolutePath) || uri.AbsolutePath == "/")
+                return false;
+
+            normalized = uri.AbsoluteUri;
+            return true;
+        }
+
         if (!YouTubeHosts.Contains(uri.Host))
             return false;
 
@@ -52,6 +70,23 @@ public static class MusicLink
 
         normalized = uri.AbsoluteUri;
         return true;
+    }
+
+    /// <summary>
+    ///     Проверяет, относится ли абсолютная ссылка к Яндекс.Музыке.
+    /// </summary>
+    /// <param name="url">Ссылка для проверки.</param>
+    /// <returns><c>true</c>, если ссылка ведёт на Яндекс.Музыку.</returns>
+    public static bool IsYandexMusicUrl(string? url)
+    {
+        if (string.IsNullOrWhiteSpace(url) || !Uri.TryCreate(url, UriKind.Absolute, out var uri))
+            return false;
+
+        if (!string.Equals(uri.Scheme, Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase) &&
+            !string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
+            return false;
+
+        return YandexMusicHosts.Contains(uri.Host);
     }
 }
 

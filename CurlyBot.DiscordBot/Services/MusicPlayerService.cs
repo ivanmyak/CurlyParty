@@ -10,7 +10,7 @@ using Microsoft.Extensions.Logging;
 namespace CurlyBot.DiscordBot.Services;
 
 /// <summary>
-///     Проигрыватель YouTube-музыки для голосовых каналов Discord.
+///     Проигрыватель музыки из YouTube и Яндекс.Музыки для голосовых каналов Discord.
 ///     Хранит очередь, историю, текущий трек и состояние для каждого сервера,
 ///     поддерживает паузу, остановку, переключение треков и плавное затухание.
 /// </summary>
@@ -19,6 +19,7 @@ public sealed class MusicPlayerService
     private readonly VoiceConnectionManager _connections;
     private readonly DiscordSocketClient _client;
     private readonly MusicQueueStore _store;
+    private readonly YandexMusicResolver _yandexMusic;
     private readonly ILogger<MusicPlayerService> _logger;
     private readonly string _ytDlpPath;
     private readonly int _musicStartTimeoutSeconds;
@@ -37,15 +38,18 @@ public sealed class MusicPlayerService
     /// <param name="config">Конфигурация приложения.</param>
     /// <param name="connections">Менеджер голосовых подключений Discord.</param>
     /// <param name="client">Клиент Discord для поиска каналов при восстановлении очередей.</param>
+    /// <param name="yandexMusic">Сервис получения аудиопотока Яндекс.Музыки.</param>
     /// <param name="logger">Журнал сервиса.</param>
     public MusicPlayerService(
         IConfiguration config,
         VoiceConnectionManager connections,
         DiscordSocketClient client,
+        YandexMusicResolver yandexMusic,
         ILogger<MusicPlayerService> logger)
     {
         _connections = connections;
         _client = client;
+        _yandexMusic = yandexMusic;
         _logger = logger;
 
         var ytDlp = config["Music:YtDlpPath"];
@@ -875,7 +879,7 @@ public sealed class MusicPlayerService
                 session.ActiveTrackCts = activeCts;
             }
 
-            stream = await GetOrStartStreamAsync(session, entry);
+            stream = await GetOrStartStreamAsync(session, entry, activeCts.Token);
 
             var buffer = new byte[16 * 1024];
             long fadeProcessed = 0;
@@ -945,7 +949,7 @@ public sealed class MusicPlayerService
                 {
                     if (fadeTotal <= 0)
                         fadeTotal = Math.Max(1L, (long)_fadeOutMilliseconds * 192L);
-                    await EnsurePrefetchedNextAsync(session);
+                    await EnsurePrefetchedNextAsync(session, activeCts.Token);
                 }
 
                 int read;
@@ -1047,7 +1051,10 @@ public sealed class MusicPlayerService
         }
     }
 
-    private async Task<MusicTrackStream> GetOrStartStreamAsync(GuildMusicSession session, MusicQueueEntry entry)
+    private async Task<MusicTrackStream> GetOrStartStreamAsync(
+        GuildMusicSession session,
+        MusicQueueEntry entry,
+        CancellationToken cancellationToken)
     {
         MusicTrackStream? prefetched = null;
         MusicTrackStream? stale = null;
@@ -1071,10 +1078,13 @@ public sealed class MusicPlayerService
         if (prefetched is not null)
             return prefetched;
 
-        return MusicTrackStream.Start(_ytDlpPath, entry.Track.Url, _logger);
+        var streamUrl = await ResolveStreamUrlAsync(entry.Track.Url, cancellationToken);
+        return MusicTrackStream.Start(_ytDlpPath, streamUrl, _logger);
     }
 
-    private async Task EnsurePrefetchedNextAsync(GuildMusicSession session)
+    private async Task EnsurePrefetchedNextAsync(
+        GuildMusicSession session,
+        CancellationToken cancellationToken)
     {
         MusicQueueEntry? next;
         MusicTrackStream? stale = null;
@@ -1107,7 +1117,8 @@ public sealed class MusicPlayerService
         MusicTrackStream started;
         try
         {
-            started = MusicTrackStream.Start(_ytDlpPath, next.Track.Url, _logger);
+            var streamUrl = await ResolveStreamUrlAsync(next.Track.Url, cancellationToken);
+            started = MusicTrackStream.Start(_ytDlpPath, streamUrl, _logger);
         }
         catch (Exception ex)
         {
@@ -1280,6 +1291,16 @@ public sealed class MusicPlayerService
         }
 
         ready?.TrySetResult();
+    }
+
+    private async Task<string> ResolveStreamUrlAsync(
+        string trackUrl,
+        CancellationToken cancellationToken)
+    {
+        if (!YandexMusicResolver.IsYandexTrackUrl(trackUrl))
+            return trackUrl;
+
+        return await _yandexMusic.ResolveStreamUrlAsync(trackUrl, cancellationToken);
     }
 
     private static MusicTrackStream? TakePrefetchedLocked(GuildMusicSession session)

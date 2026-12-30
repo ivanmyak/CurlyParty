@@ -85,6 +85,7 @@ internal class Program
                 services.AddSingleton(new TtsVoiceCatalog(context.Configuration["Tts:ModelsPath"]));
                 services.AddSingleton<IdentityUserResolver>();
                 services.AddSingleton<YouTubeMusicResolver>();
+                services.AddSingleton<YandexMusicResolver>();
                 services.AddSingleton<VoiceConnectionManager>();
                 services.AddSingleton<MusicPlayerService>();
                 services.AddSingleton<BotVoiceMoveHandler>();
