@@ -47,6 +47,19 @@ public sealed class MusicLinkTests
     }
 
     [Theory]
+    [InlineData("https://music.youtube.com/watch?v=abc", true)]
+    [InlineData("https://music.youtube.com/playlist?list=PL123", true)]
+    [InlineData("https://www.youtube.com/watch?v=abc", false)]
+    [InlineData("https://youtu.be/abc", false)]
+    [InlineData("https://music.yandex.ru/album/123", false)]
+    [InlineData("not a url", false)]
+    [InlineData(null, false)]
+    public void IsYouTubeMusicUrl_DetectsYouTubeMusicHost(string? input, bool expected)
+    {
+        Assert.Equal(expected, MusicLink.IsYouTubeMusicUrl(input));
+    }
+
+    [Theory]
     [InlineData("https://music.yandex.ru/playlists/ps.37d1129e-85eb-4c2e-94b3-dc8d3db8c66f?utm_source=desktop", "https://music.yandex.ru/playlists/ps.37d1129e-85eb-4c2e-94b3-dc8d3db8c66f?utm_source=desktop")]
     [InlineData("вот трек https://youtu.be/dQw4w9WgXcQ.", "https://youtu.be/dQw4w9WgXcQ")]
     [InlineData("(https://music.yandex.com/album/123/track/456)", "https://music.yandex.com/album/123/track/456")]

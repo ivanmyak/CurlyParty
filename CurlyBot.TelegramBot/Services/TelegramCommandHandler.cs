@@ -12,7 +12,8 @@ namespace CurlyBot.TelegramBot.Services;
 
 /// <summary>
 ///     Обрабатывает текстовые команды Telegram-бота: /talk, /linkme, /linkuser,
-///     /unlinkme, /unlinkuser, /linkstatus, /start и /help.
+///     /unlinkme, /unlinkuser, /linkstatus, /start, /help, а также команды музыки,
+///     файлов и обучения голоса через <see cref="TelegramMediaCommandHandler" />.
 /// </summary>
 public sealed class TelegramCommandHandler(
     ITelegramBotClient bot,
@@ -20,6 +21,7 @@ public sealed class TelegramCommandHandler(
     SpeechSynthesisClient speech,
     CrossPlatformDeliveryClient delivery,
     TelegramSender sender,
+    TelegramMediaCommandHandler media,
     IOptions<TelegramOptions> options,
     TtsVoiceCatalog voices,
     ILogger<TelegramCommandHandler> logger)
@@ -69,6 +71,12 @@ public sealed class TelegramCommandHandler(
                     await HandleLinkStatusAsync(message, args, cancellationToken);
                     break;
                 default:
+                    if (media.CanHandle(command))
+                    {
+                        await media.HandleAsync(message, command, args, cancellationToken);
+                        break;
+                    }
+
                     if (message.Chat.Type == ChatType.Private)
                         await ReplyAsync(message, "Неизвестная команда. Используйте /help.", cancellationToken);
                     break;
@@ -100,6 +108,17 @@ public sealed class TelegramCommandHandler(
             "/unlinkme — разорвать связку\n" +
             "/linkstatus — показать текущие связки\n" +
             "/cancel — закрыть меню параметров\n\n" +
+            "Музыка в Discord (нужна связка Telegram с Discord через /linkme):\n" +
+            "/play_this <ссылка> [random_play=true|false] [play_now=true] [play_next=true] [main_user=пользователь] — включить трек или плейлист\n" +
+            "Ссылка на YouTube или Яндекс.Музыку, отправленная боту в личку, тоже запускает воспроизведение в Discord.\n" +
+            "/play_list — очередь воспроизведения; /play_pause, /play_stop, /play_play, /play_next, /play_prev\n" +
+            "/play_queue_swap <позиция 1> <позиция 2>, /play_queue_remove <позиция>, /play_clean [true|false]\n\n" +
+            "Файлы из ссылки:\n" +
+            "/give_me_this <ссылка> [format=mp3|m4a|ogg|mp4] [items=1,3-5] [merge=true] [archive=true] [archive_format=zip|tar_gz] — скачать файлом\n\n" +
+            "Обучение голоса (администратор записи голоса):\n" +
+            "/voice_record start|stop — запись голосовых образцов в вашем голосовом канале Discord\n" +
+            "/voice_train <пользователь> [voice_name] [epochs] — запустить обучение\n" +
+            "/voice_train_status <job или голос>, /voice_train_refresh, /voice_train_clear [голос], /voice_train_listjobs\n\n" +
             "Просто /talk (без текста) открывает меню: заполните параметры кнопками и обычными сообщениями,\n" +
             "готовую команду бот отправит сам, когда будет задан текст.\n" +
             "Получателя можно выбрать из списка зарегистрированных пользователей или найти по нику.\n" +

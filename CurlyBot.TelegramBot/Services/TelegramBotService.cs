@@ -3,6 +3,7 @@ using Telegram.Bot.Polling;
 using Telegram.Bot.Types;
 using Telegram.Bot.Types.Enums;
 using CurlyBot.Contracts;
+using CurlyBot.Contracts.Music;
 using CurlyBot.TelegramBot.Options;
 using CurlyBot.TelegramBot.Services;
 using Microsoft.Extensions.Options;
@@ -33,6 +34,23 @@ public sealed class TelegramBotService(
         new() { Command = "linkstatus", Description = "Показать связки аккаунтов" },
         new() { Command = "linkuser", Description = "Связать пользователя (администратор)" },
         new() { Command = "unlinkuser", Description = "Разорвать связку пользователя (администратор)" },
+        new() { Command = "play_this", Description = "Воспроизвести ссылку в Discord" },
+        new() { Command = "play_list", Description = "Показать музыкальную очередь" },
+        new() { Command = "play_pause", Description = "Поставить музыку на паузу" },
+        new() { Command = "play_stop", Description = "Остановить музыку" },
+        new() { Command = "play_play", Description = "Продолжить воспроизведение" },
+        new() { Command = "play_next", Description = "Следующий трек" },
+        new() { Command = "play_prev", Description = "Предыдущий трек" },
+        new() { Command = "play_clean", Description = "Очистить музыкальную очередь" },
+        new() { Command = "play_queue_swap", Description = "Поменять треки в очереди местами" },
+        new() { Command = "play_queue_remove", Description = "Удалить трек из очереди" },
+        new() { Command = "give_me_this", Description = "Скачать материал из ссылки файлом" },
+        new() { Command = "voice_train", Description = "Обучить голос (администратор)" },
+        new() { Command = "voice_record", Description = "Записать голосовые образцы (администратор)" },
+        new() { Command = "voice_train_status", Description = "Статус обучения голоса (администратор)" },
+        new() { Command = "voice_train_refresh", Description = "Обновить историю обучения (администратор)" },
+        new() { Command = "voice_train_clear", Description = "Очистить завершённые обучения (администратор)" },
+        new() { Command = "voice_train_listjobs", Description = "Список заданий обучения (администратор)" },
         new() { Command = "cancel", Description = "Закрыть меню параметров" },
         new() { Command = "help", Description = "Справка" }
     };
@@ -129,6 +147,24 @@ public sealed class TelegramBotService(
 
             await sender.EnsureAccountAsync(from, cancellationToken);
 
+            // Медиа-ссылка в личке Telegram запускает воспроизведение в Discord
+            // так же, как ссылка в личных сообщениях Discord-бота.
+            if (message.Chat.Type == ChatType.Private &&
+                message.Text is { } mediaText &&
+                !mediaText.TrimStart().StartsWith('/') &&
+                MusicLink.TryExtractSupportedLink(mediaText, out var mediaLink))
+            {
+                var actionClient = scope.ServiceProvider.GetRequiredService<TelegramActionClient>();
+                var playResult = await actionClient.RequestAsync(
+                    from,
+                    "play_this",
+                    new Dictionary<string, string?> { ["link"] = mediaLink },
+                    cancellationToken);
+                foreach (var chunk in SplitText(playResult.Message, 4000))
+                    await sender.TrySendTextAsync(message.Chat.Id, chunk, cancellationToken: cancellationToken);
+                return;
+            }
+
             var dialogs = scope.ServiceProvider.GetRequiredService<TalkDialogState>();
             var talk = scope.ServiceProvider.GetRequiredService<TelegramTalkDialogHandler>();
             var hadDraft = dialogs.Get(message.Chat.Id, from.Id) is not null;
@@ -186,7 +222,20 @@ public sealed class TelegramBotService(
         if (atIndex > 0)
             name = name[..atIndex];
 
+        name = name.Replace('-', '_');
         return Commands.Any(x => string.Equals("/" + x.Command, name, StringComparison.Ordinal));
+    }
+
+    private static IEnumerable<string> SplitText(string text, int maxLength)
+    {
+        if (string.IsNullOrEmpty(text))
+        {
+            yield return "Готово.";
+            yield break;
+        }
+
+        for (var offset = 0; offset < text.Length; offset += maxLength)
+            yield return text.Substring(offset, Math.Min(maxLength, text.Length - offset));
     }
 
     private Task HandleErrorAsync(

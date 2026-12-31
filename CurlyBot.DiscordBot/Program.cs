@@ -1,4 +1,5 @@
 using CurlyBot.Clients;
+using CurlyBot.Clients.Media;
 using CurlyBot.Contracts;
 using CurlyBot.Contracts.Messaging;
 using CurlyBot.Contracts.Tts;
@@ -82,6 +83,10 @@ internal class Program
                     RabbitTopology.DeliveryQueue(Platforms.Discord),
                     RabbitTopology.DeliveryRoutingKey(Platforms.Discord));
 
+                services.AddRabbitMqConsumer<DiscordActionRequested, DiscordActionEventsHandler>(
+                    RabbitTopology.DiscordActionRequestsQueue,
+                    RabbitTopology.DiscordActionRequestRoutingKey);
+
                 services.AddSingleton(new TtsVoiceCatalog(context.Configuration["Tts:ModelsPath"]));
                 services.AddSingleton<IdentityUserResolver>();
                 services.AddSingleton<YouTubeMusicResolver>();
@@ -89,7 +94,11 @@ internal class Program
                 services.AddSingleton<VoiceConnectionManager>();
                 services.AddSingleton<MusicAnnouncementService>();
                 services.AddSingleton<MusicPlayerService>();
+                services.AddSingleton<MusicCommandService>();
                 services.AddSingleton<PlayThisRequestService>();
+                services.AddSingleton<DiscordActionRequestService>();
+                services.AddSingleton<GiveMeThisService>();
+                services.AddSingleton<GiveMeThisRequestService>();
                 services.AddSingleton<BotVoiceMoveHandler>();
                 services.AddSingleton<VoiceJoinGreetingHandler>();
                 services.AddSingleton<MoveUserManager>();

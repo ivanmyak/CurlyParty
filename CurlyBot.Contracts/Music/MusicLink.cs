@@ -102,6 +102,24 @@ public static class MusicLink
     }
 
     /// <summary>
+    ///     Проверяет, относится ли ссылка к музыкальному разделу YouTube (<c>music.youtube.com</c>),
+    ///     который считается чисто аудиоматериалом.
+    /// </summary>
+    /// <param name="url">Ссылка для проверки.</param>
+    /// <returns><c>true</c>, если ссылка ведёт на YouTube Music.</returns>
+    public static bool IsYouTubeMusicUrl(string? url)
+    {
+        if (string.IsNullOrWhiteSpace(url) || !Uri.TryCreate(url, UriKind.Absolute, out var uri))
+            return false;
+
+        if (!string.Equals(uri.Scheme, Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase) &&
+            !string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
+            return false;
+
+        return string.Equals(uri.Host, "music.youtube.com", StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
     ///     Ищет в тексте первую ссылку поддерживаемого музыкального сервиса.
     /// </summary>
     /// <param name="text">Текст сообщения или строка со ссылкой.</param>

@@ -4,7 +4,7 @@ using CurlyBot.Contracts.Music;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 
-namespace CurlyBot.DiscordBot.Services;
+namespace CurlyBot.Clients.Media;
 
 /// <summary>
 ///     Получает метаданные ролика или плейлиста YouTube через <c>yt-dlp</c>.

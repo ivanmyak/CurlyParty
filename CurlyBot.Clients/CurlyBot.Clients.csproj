@@ -12,6 +12,10 @@
   </ItemGroup>
 
   <ItemGroup>
+    <InternalsVisibleTo Include="CurlyBot.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="..\CurlyBot.Contracts\CurlyBot.Contracts.csproj" />
     <ProjectReference Include="..\CurlyBot.Messaging\CurlyBot.Messaging.csproj" />
   </ItemGroup>

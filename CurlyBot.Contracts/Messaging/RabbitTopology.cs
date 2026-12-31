@@ -35,6 +35,15 @@ public static class RabbitTopology
     /// <summary>Префикс routing key доставки готовой озвучки.</summary>
     public const string DeliveryRoutingKeyPrefix = "delivery.";
 
+    /// <summary>Routing key запросов команд к Discord-боту.</summary>
+    public const string DiscordActionRequestRoutingKey = "action.request.discord";
+
+    /// <summary>Очередь запросов команд к Discord-боту.</summary>
+    public const string DiscordActionRequestsQueue = "curlybot.action.discord.requests";
+
+    /// <summary>Префикс routing key результатов команд Discord-бота.</summary>
+    public const string ActionResultRoutingKeyPrefix = "action.result.";
+
     /// <summary>Возвращает routing key запроса подтверждения связки для платформы.</summary>
     /// <param name="platform">Имя платформы.</param>
     /// <returns>Routing key вида <c>link.confirmation.{platform}</c>.</returns>
@@ -70,4 +79,16 @@ public static class RabbitTopology
     /// <returns>Имя очереди вида <c>curlybot.delivery.{platform}</c>.</returns>
     public static string DeliveryQueue(string platform)
         => "curlybot.delivery." + Platforms.Normalize(platform);
+
+    /// <summary>Возвращает routing key результата команды Discord-бота для платформы.</summary>
+    /// <param name="platform">Имя платформы.</param>
+    /// <returns>Routing key вида <c>action.result.{platform}</c>.</returns>
+    public static string ActionResultRoutingKey(string platform)
+        => ActionResultRoutingKeyPrefix + Platforms.Normalize(platform);
+
+    /// <summary>Возвращает имя очереди результатов команд Discord-бота для платформы.</summary>
+    /// <param name="platform">Имя платформы.</param>
+    /// <returns>Имя очереди вида <c>curlybot.action.result.{platform}</c>.</returns>
+    public static string ActionResultQueue(string platform)
+        => "curlybot.action.result." + Platforms.Normalize(platform);
 }

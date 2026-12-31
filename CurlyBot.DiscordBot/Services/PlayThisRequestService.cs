@@ -1,5 +1,6 @@
 using System.Text;
 using CurlyBot.Clients;
+using CurlyBot.Clients.Media;
 using CurlyBot.Contracts;
 using CurlyBot.Contracts.Identity;
 using CurlyBot.Contracts.Music;

@@ -1,4 +1,4 @@
-using CurlyBot.DiscordBot.Services;
+using CurlyBot.Clients.Media;
 
 namespace CurlyBot.Tests.Discord;
 

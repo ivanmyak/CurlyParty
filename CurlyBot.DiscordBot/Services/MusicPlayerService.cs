@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using System.Text;
+using CurlyBot.Clients.Media;
 using CurlyBot.Contracts.Music;
 using Discord;
 using Discord.Audio;

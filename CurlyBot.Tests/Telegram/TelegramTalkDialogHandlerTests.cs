@@ -44,12 +44,32 @@ public sealed class TelegramTalkDialogHandlerTests
             var delivery = new CrossPlatformDeliveryClient(new NoopPublisher());
             var options = Options.Create(new TelegramOptions { MaxTextLength = 20 });
             var voices = new CurlyBot.Contracts.Tts.TtsVoiceCatalog();
+            var configuration = new Microsoft.Extensions.Configuration.ConfigurationManager();
+            var media = new CurlyBot.Clients.Media.GiveMeThisService(
+                configuration,
+                new CurlyBot.Clients.Media.YouTubeMusicResolver(
+                    configuration,
+                    NullLogger<CurlyBot.Clients.Media.YouTubeMusicResolver>.Instance),
+                new CurlyBot.Clients.Media.YandexMusicResolver(
+                    configuration,
+                    NullLogger<CurlyBot.Clients.Media.YandexMusicResolver>.Instance),
+                NullLogger<CurlyBot.Clients.Media.GiveMeThisService>.Instance);
+            var actions = new TelegramActionClient(new NoopPublisher(), NullLogger<TelegramActionClient>.Instance);
+            var mediaCommands = new TelegramMediaCommandHandler(
+                actions,
+                new TelegramGiveMeThisService(
+                    media,
+                    Bot,
+                    NullLogger<TelegramGiveMeThisService>.Instance),
+                sender,
+                NullLogger<TelegramMediaCommandHandler>.Instance);
             var commands = new TelegramCommandHandler(
                 Bot,
                 identity,
                 speech,
                 delivery,
                 sender,
+                mediaCommands,
                 options,
                 voices,
                 NullLogger<TelegramCommandHandler>.Instance);

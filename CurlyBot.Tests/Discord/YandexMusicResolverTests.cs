@@ -1,7 +1,7 @@
 using System.Net;
 using System.Net.Http.Headers;
 using System.Text;
-using CurlyBot.DiscordBot.Services;
+using CurlyBot.Clients.Media;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace CurlyBot.Tests.Discord;

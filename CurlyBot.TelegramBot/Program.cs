@@ -1,5 +1,6 @@
 using System.Reflection;
 using CurlyBot.Clients;
+using CurlyBot.Clients.Media;
 using CurlyBot.Contracts;
 using CurlyBot.Contracts.Messaging;
 using CurlyBot.Contracts.Tts;
@@ -58,9 +59,20 @@ var builder = Host.CreateDefaultBuilder(args)
             RabbitTopology.DeliveryQueue(Platforms.Telegram),
             RabbitTopology.DeliveryRoutingKey(Platforms.Telegram));
 
+        services.AddSingleton<TelegramActionClient>();
+        services.AddRabbitMqConsumer<DiscordActionCompleted>(
+            RabbitTopology.ActionResultQueue(Platforms.Telegram),
+            RabbitTopology.ActionResultRoutingKey(Platforms.Telegram),
+            sp => sp.GetRequiredService<TelegramActionClient>());
+
         services.AddSingleton(new TtsVoiceCatalog(context.Configuration["Tts:ModelsPath"]));
         services.AddSingleton<TalkDialogState>();
+        services.AddSingleton<YouTubeMusicResolver>();
+        services.AddSingleton<YandexMusicResolver>();
+        services.AddSingleton<GiveMeThisService>();
+        services.AddSingleton<TelegramGiveMeThisService>();
         services.AddScoped<TelegramSender>();
+        services.AddScoped<TelegramMediaCommandHandler>();
         services.AddScoped<TelegramCommandHandler>();
         services.AddScoped<TelegramTalkDialogHandler>();
         services.AddScoped<TelegramCallbackHandler>();

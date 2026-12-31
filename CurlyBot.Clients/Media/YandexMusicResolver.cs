@@ -7,7 +7,7 @@ using CurlyBot.Contracts.Music;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 
-namespace CurlyBot.DiscordBot.Services;
+namespace CurlyBot.Clients.Media;
 
 /// <summary>
 ///     Разбирает ссылки Яндекс.Музыки через публичный API и получает временные
