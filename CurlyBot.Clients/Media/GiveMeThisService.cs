@@ -353,9 +353,13 @@ public sealed class GiveMeThisService
 
         if (format == GiveMeThisFormat.Mp4)
         {
+            // H.264/AAC в MP4 — универсальный вариант для встроенного проигрывателя
+            // Telegram и Discord; при отсутствии avc1/m4a берём лучший MP4-поток.
             args.AddRange(new[]
             {
-                "-f", "bv*[ext=mp4]+ba[ext=m4a]/b[ext=mp4]/bv*+ba/b",
+                "-f",
+                "bv*[ext=mp4][vcodec^=avc1]+ba[ext=m4a]/b[ext=mp4][vcodec^=avc1]/" +
+                "bv*[ext=mp4]+ba[ext=m4a]/b[ext=mp4]/bv*+ba/b",
                 "--merge-output-format", "mp4",
                 "--remux-video", "mp4"
             });
@@ -389,7 +393,40 @@ public sealed class GiveMeThisService
             File.Move(found, outputPath, overwrite: true);
         }
 
+        if (format == GiveMeThisFormat.Mp4)
+            await EnsureFastStartAsync(outputPath, cancellationToken);
+
         return outputPath;
+    }
+
+    /// <summary>
+    ///     Перепаковывает MP4 без перекодирования, чтобы атом <c>moov</c> оказался в начале
+    ///     файла: без этого Telegram и Discord не могут проигрывать видео по мере загрузки.
+    /// </summary>
+    /// <param name="path">Путь к MP4-файлу.</param>
+    /// <param name="cancellationToken">Токен отмены.</param>
+    private async Task EnsureFastStartAsync(string path, CancellationToken cancellationToken)
+    {
+        var fastStartPath = path + ".faststart.mp4";
+        var args = new List<string>
+        {
+            "-y", "-hide_banner", "-loglevel", "error",
+            "-i", path,
+            "-map", "0",
+            "-c", "copy",
+            "-movflags", "+faststart",
+            fastStartPath
+        };
+        try
+        {
+            await RunProcessAsync(_ffmpegPath, args, cancellationToken);
+            File.Move(fastStartPath, path, overwrite: true);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "[GIVEMETHIS] Не удалось перепаковать MP4 для быстрого воспроизведения: {Path}", path);
+            TryDelete(fastStartPath);
+        }
     }
 
     private async Task DownloadToFileAsync(string url, string destinationPath, CancellationToken cancellationToken)
@@ -475,6 +512,7 @@ public sealed class GiveMeThisService
                     "-f", "concat", "-safe", "0",
                     "-i", listPath,
                     "-c", "copy",
+                    "-movflags", "+faststart",
                     outputPath
                 };
                 await RunProcessAsync(_ffmpegPath, copyArgs, cancellationToken);
@@ -488,7 +526,9 @@ public sealed class GiveMeThisService
                     "-f", "concat", "-safe", "0",
                     "-i", listPath,
                     "-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
+                    "-pix_fmt", "yuv420p",
                     "-c:a", "aac", "-b:a", "192k",
+                    "-movflags", "+faststart",
                     outputPath
                 };
                 await RunProcessAsync(_ffmpegPath, encodeArgs, cancellationToken);

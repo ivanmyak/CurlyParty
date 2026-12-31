@@ -7,8 +7,9 @@ namespace CurlyBot.TelegramBot.Services;
 
 /// <summary>
 ///     Обрабатывает <c>/give_me_this</c> в Telegram: готовит план скачивания общим
-///     ядром <see cref="GiveMeThisService" /> и отправляет готовые файлы документами
-///     в тот же чат по мере готовности.
+///     ядром <see cref="GiveMeThisService" /> и отправляет готовые файлы в тот же чат
+///     по мере готовности. Видео MP4 отправляется как видео (с воспроизведением
+///     и скачиванием внутри Telegram), остальные файлы — документами.
 /// </summary>
 public sealed class TelegramGiveMeThisService(
     GiveMeThisService media,
@@ -75,19 +76,57 @@ public sealed class TelegramGiveMeThisService(
     private async Task SendDocumentSafeAsync(long chatId, GiveMeThisFile file)
     {
         var name = Path.GetFileName(file.Path);
+        var caption = string.IsNullOrWhiteSpace(file.Caption) ? name : file.Caption;
+        if (caption.Length > 1000)
+            caption = caption[..1000];
+
+        var isVideo = string.Equals(Path.GetExtension(file.Path), ".mp4", StringComparison.OrdinalIgnoreCase);
         try
         {
-            await using var stream = File.OpenRead(file.Path);
-            var input = InputFile.FromStream(stream, name);
-            var caption = string.IsNullOrWhiteSpace(file.Caption) ? name : file.Caption;
-            if (caption.Length > 1000)
-                caption = caption[..1000];
+            if (isVideo)
+            {
+                await using var videoStream = File.OpenRead(file.Path);
+                await bot.SendVideo(
+                    chatId,
+                    InputFile.FromStream(videoStream, name),
+                    caption: caption,
+                    supportsStreaming: true,
+                    cancellationToken: CancellationToken.None);
+                return;
+            }
 
-            await bot.SendDocument(chatId, input, caption: caption, cancellationToken: CancellationToken.None);
+            await using var stream = File.OpenRead(file.Path);
+            await bot.SendDocument(
+                chatId,
+                InputFile.FromStream(stream, name),
+                caption: caption,
+                cancellationToken: CancellationToken.None);
         }
         catch (ApiRequestException ex)
         {
             logger.LogWarning(ex, "[TELEGRAM/GIVEMETHIS] Telegram не принял файл {File} в чат {ChatId}", name, chatId);
+            if (isVideo && !ex.Message.Contains("too large", StringComparison.OrdinalIgnoreCase))
+            {
+                try
+                {
+                    await using var fallbackStream = File.OpenRead(file.Path);
+                    await bot.SendDocument(
+                        chatId,
+                        InputFile.FromStream(fallbackStream, name),
+                        caption: caption,
+                        cancellationToken: CancellationToken.None);
+                    return;
+                }
+                catch (Exception fallbackEx)
+                {
+                    logger.LogWarning(
+                        fallbackEx,
+                        "[TELEGRAM/GIVEMETHIS] Не удалось отправить видео {File} документом в чат {ChatId}",
+                        name,
+                        chatId);
+                }
+            }
+
             var reason = ex.Message.Contains("too large", StringComparison.OrdinalIgnoreCase)
                 ? "файл превышает ограничение Telegram по размеру"
                 : ex.Message;
