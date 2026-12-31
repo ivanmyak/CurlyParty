@@ -116,7 +116,7 @@ public sealed class TelegramCommandHandler(
             "Файлы из ссылки:\n" +
             "/give_me_this <ссылка> [format=mp3|m4a|ogg|mp4] [items=1,3-5] [merge=true] [archive=true] [archive_format=zip|tar_gz] — скачать файлом\n\n" +
             "Обучение голоса (администратор записи голоса):\n" +
-            "/voice_record start|stop — запись голосовых образцов в вашем голосовом канале Discord\n" +
+            "/voice_record start [record_user] [duration_seconds] | stop — запись голосовых образцов участника в голосовом канале Discord (по умолчанию — вы, 3600 секунд)\n" +
             "/voice_train <пользователь> [voice_name] [epochs] — запустить обучение\n" +
             "/voice_train_cancel [job_id или голос] — отменить текущее или указанное задание обучения\n" +
             "/voice_train_status <job или голос>, /voice_train_refresh, /voice_train_clear [голос], /voice_train_listjobs\n\n" +

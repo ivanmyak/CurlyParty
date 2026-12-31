@@ -25,6 +25,7 @@ public sealed class DiscordActionRequestService
     private readonly MusicCommandService _musicCommands;
     private readonly PlayThisRequestService _playRequests;
     private readonly VoiceRecordingService _recording;
+    private readonly VoiceRecordingTargetResolver _recordingTargets;
     private readonly VoiceTrainingService _training;
     private readonly IIntegrationEventPublisher _publisher;
     private readonly ILogger<DiscordActionRequestService> _logger;
@@ -35,6 +36,7 @@ public sealed class DiscordActionRequestService
     /// <param name="musicCommands">Сервис музыкальных команд.</param>
     /// <param name="playRequests">Сервис воспроизведения по ссылке.</param>
     /// <param name="recording">Сервис записи голоса (проверка администратора).</param>
+    /// <param name="recordingTargets">Служба поиска пользователя для записи.</param>
     /// <param name="training">Сервис обучения голоса.</param>
     /// <param name="publisher">Публикатор событий RabbitMQ.</param>
     /// <param name="logger">Журнал сервиса.</param>
@@ -44,6 +46,7 @@ public sealed class DiscordActionRequestService
         MusicCommandService musicCommands,
         PlayThisRequestService playRequests,
         VoiceRecordingService recording,
+        VoiceRecordingTargetResolver recordingTargets,
         VoiceTrainingService training,
         IIntegrationEventPublisher publisher,
         ILogger<DiscordActionRequestService> logger)
@@ -53,6 +56,7 @@ public sealed class DiscordActionRequestService
         _musicCommands = musicCommands;
         _playRequests = playRequests;
         _recording = recording;
+        _recordingTargets = recordingTargets;
         _training = training;
         _publisher = publisher;
         _logger = logger;
@@ -169,12 +173,31 @@ public sealed class DiscordActionRequestService
                 return (false, "Запись голоса доступна только администратору.");
 
             var action = (GetArg(args, "action") ?? string.Empty).Trim().ToLowerInvariant();
-            return action switch
+            if (action == "stop")
+                return await _recording.StopAsync();
+            if (action != "start")
+                return (false, "Неизвестное действие. Используйте start или stop.");
+
+            SocketGuildUser? target = null;
+            var recordUser = GetArg(args, "record_user");
+            if (!string.IsNullOrWhiteSpace(recordUser))
             {
-                "start" => await _recording.StartAsync(member),
-                "stop" => await _recording.StopAsync(),
-                _ => (false, "Неизвестное действие. Используйте start или stop.")
-            };
+                var resolved = await _recordingTargets.ResolveRecordUserAsync(guild, recordUser, cancellationToken);
+                if (resolved.Member is null)
+                    return (false, resolved.Error ?? "Пользователь для записи не найден.");
+                target = resolved.Member;
+            }
+
+            int? durationSeconds = null;
+            var durationValue = GetArg(args, "duration_seconds");
+            if (!string.IsNullOrWhiteSpace(durationValue))
+            {
+                if (!int.TryParse(durationValue, out var parsedDuration))
+                    return (false, "Длительность записи должна быть числом секунд.");
+                durationSeconds = parsedDuration;
+            }
+
+            return await _recording.StartAsync(member, target, durationSeconds);
         }
 
         return (false, $"Команда /{command} не поддерживается из другого бота.");

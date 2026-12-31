@@ -13,6 +13,9 @@ namespace CurlyBot.DiscordBot.Services;
 /// </summary>
 public sealed class VoiceRecordingService : IAsyncDisposable
 {
+    /// <summary>Максимальная длительность записи, которую можно задать параметром команды.</summary>
+    public const int MaxRecordingSeconds = 24 * 60 * 60;
+
     private readonly DiscordSocketClient _client;
     private readonly ILogger<VoiceRecordingService> _logger;
     private readonly string _samplesPath;
@@ -60,6 +63,9 @@ public sealed class VoiceRecordingService : IAsyncDisposable
     /// <summary>Идёт ли сейчас запись.</summary>
     public bool IsRecording => _session is not null;
 
+    /// <summary>Длительность записи по умолчанию в секундах (из <c>VoiceTraining:MaxRecordingMinutes</c>).</summary>
+    public int DefaultDurationSeconds => (int)_maxDuration.TotalSeconds;
+
     /// <summary>Проверяет, разрешена ли пользователю запись голоса.</summary>
     /// <param name="user">Пользователь Discord.</param>
     /// <returns><see langword="true"/>, если пользователь — администратор записи.</returns>
@@ -68,13 +74,35 @@ public sealed class VoiceRecordingService : IAsyncDisposable
            _adminUsernames.Contains(user.Username) ||
            (!string.IsNullOrWhiteSpace(user.GlobalName) && _adminUsernames.Contains(user.GlobalName));
 
-    /// <summary>Подключается к голосовому каналу пользователя и начинает запись.</summary>
-    /// <param name="admin">Пользователь, запустивший запись (должен находиться в голосовом канале).</param>
+    /// <summary>
+    ///     Подключается к голосовому каналу и записывает только выбранного пользователя
+    ///     (по умолчанию — администратора, вызвавшего команду).
+    /// </summary>
+    /// <param name="admin">Пользователь, запустивший запись (проверка прав выполнена до вызова).</param>
+    /// <param name="target">Кого записывать; <see langword="null"/> — сам администратор.</param>
+    /// <param name="durationSeconds">
+    ///     Длительность записи в секундах; <see langword="null"/> — значение из настроек.
+    /// </param>
     /// <returns>Результат запуска с сообщением для пользователя.</returns>
-    public async Task<(bool Ok, string Message)> StartAsync(SocketGuildUser admin)
+    public async Task<(bool Ok, string Message)> StartAsync(
+        SocketGuildUser admin,
+        SocketGuildUser? target = null,
+        int? durationSeconds = null)
     {
-        if (admin.VoiceChannel is not SocketVoiceChannel channel)
-            return (false, "Сначала подключитесь к голосовому каналу.");
+        var recorder = target ?? admin;
+        if (recorder.VoiceChannel is not SocketVoiceChannel channel)
+        {
+            return target is null
+                ? (false, "Вы не находитесь в голосовом канале. Подключитесь к голосовому каналу и повторите команду.")
+                : (false, $"Пользователь {recorder.DisplayName} не находится в голосовом канале.");
+        }
+
+        var duration = durationSeconds ?? DefaultDurationSeconds;
+        if (duration < 1 || duration > MaxRecordingSeconds)
+        {
+            return (false,
+                $"Длительность записи должна быть от 1 до {MaxRecordingSeconds} секунд.");
+        }
 
         await _gate.WaitAsync();
         try
@@ -104,20 +132,26 @@ public sealed class VoiceRecordingService : IAsyncDisposable
                 audioClient,
                 sessionDirectory,
                 startedAt,
-                _logger);
+                _logger,
+                new HashSet<ulong> { recorder.Id });
 
             _session = session;
             await session.StartAsync();
 
             _logger.LogInformation(
-                "[VOICERECORD] Запись запущена: канал {Channel}, инициатор {User}, каталог {Directory}",
+                "[VOICERECORD] Запись запущена: канал {Channel}, инициатор {User}, записываемый {Target} ({TargetId}), длительность {Seconds} с, каталог {Directory}",
                 channel.Name,
                 admin.Username,
+                recorder.Username,
+                recorder.Id,
+                duration,
                 sessionDirectory);
 
-            _ = AutoStopAsync(session, _maxDuration);
+            _ = AutoStopAsync(session, TimeSpan.FromSeconds(duration));
 
-            return (true, $"Запись голоса запущена в канале «{channel.Name}». Остановить: /voice-record stop");
+            return (true,
+                $"Запись голоса пользователя «{recorder.DisplayName}» запущена в канале «{channel.Name}» " +
+                $"на {duration} с. Остановить: /voice-record stop");
         }
         finally
         {
@@ -180,8 +214,8 @@ public sealed class VoiceRecordingService : IAsyncDisposable
         }
 
         _logger.LogWarning(
-            "[VOICERECORD] Достигнута максимальная длительность записи {Minutes} мин — останавливаем",
-            maxDuration.TotalMinutes);
+            "[VOICERECORD] Достигнута заданная длительность записи {Seconds} с — останавливаем",
+            maxDuration.TotalSeconds);
         await session.StopAsync();
     }
 
@@ -217,6 +251,7 @@ public sealed class VoiceRecordingService : IAsyncDisposable
         private readonly object _sync = new();
         private readonly Dictionary<ulong, UserRecording> _users = new();
         private readonly List<Task> _tasks = new();
+        private readonly HashSet<ulong> _targetUserIds;
         private bool _stopped;
 
         public RecordingSession(
@@ -225,7 +260,8 @@ public sealed class VoiceRecordingService : IAsyncDisposable
             IAudioClient audioClient,
             string directory,
             DateTimeOffset startedAt,
-            ILogger logger)
+            ILogger logger,
+            HashSet<ulong> targetUserIds)
         {
             _client = client;
             _channel = channel;
@@ -233,6 +269,7 @@ public sealed class VoiceRecordingService : IAsyncDisposable
             _directory = directory;
             _startedAt = startedAt;
             _logger = logger;
+            _targetUserIds = targetUserIds;
         }
 
         public CancellationToken StoppingToken => _cts.Token;
@@ -279,6 +316,15 @@ public sealed class VoiceRecordingService : IAsyncDisposable
         {
             if (_cts.IsCancellationRequested)
                 return;
+
+            // Записываем только выбранного пользователя и не смешиваем остальных.
+            if (!_targetUserIds.Contains(userId))
+            {
+                _logger.LogDebug(
+                    "[VOICERECORD] Пользователь {UserId} не выбран для записи — пропускаем",
+                    userId);
+                return;
+            }
 
             // Записываем только реальных участников канала и не смешиваем ботов.
             var member = _channel.Users.FirstOrDefault(user => user.Id == userId);

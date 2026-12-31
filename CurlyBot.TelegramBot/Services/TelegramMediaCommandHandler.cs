@@ -203,10 +203,47 @@ public sealed class TelegramMediaCommandHandler(
                 break;
             case "/voice_record":
             case "/voice-record":
+            {
                 if (tokens.Count == 0)
-                    return new TelegramActionResult(false, "Использование: /voice_record start|stop.");
-                arguments["action"] = tokens[0];
+                    return new TelegramActionResult(
+                        false,
+                        "Использование: /voice_record start [record_user] [duration_seconds] | stop.");
+
+                var action = tokens[0].ToLowerInvariant();
+                if (action == "stop")
+                {
+                    if (tokens.Count > 1)
+                        return new TelegramActionResult(false, "Использование: /voice_record stop.");
+                    arguments["action"] = "stop";
+                    break;
+                }
+
+                if (action != "start")
+                {
+                    return new TelegramActionResult(
+                        false,
+                        "Использование: /voice_record start [record_user] [duration_seconds] | stop.");
+                }
+
+                if (tokens.Count > 3)
+                {
+                    return new TelegramActionResult(
+                        false,
+                        "Использование: /voice_record start [record_user] [duration_seconds] | stop.");
+                }
+
+                arguments["action"] = "start";
+                if (tokens.Count >= 2)
+                    arguments["record_user"] = tokens[1];
+                if (tokens.Count == 3)
+                {
+                    if (!int.TryParse(tokens[2], out var durationSeconds))
+                        return new TelegramActionResult(false, "Длительность записи должна быть числом секунд.");
+                    arguments["duration_seconds"] = durationSeconds.ToString();
+                }
+
                 break;
+            }
             default:
                 return new TelegramActionResult(false, "Неизвестная команда обучения.");
         }

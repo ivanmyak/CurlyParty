@@ -34,20 +34,14 @@ public class VoiceTrainModule(
         [Summary("epochs", "Эпох обучения (по умолчанию из настроек)")]
         int? epochs = null)
     {
-        if (Context.User is not SocketGuildUser caller)
-        {
-            await RespondAsync("Команда доступна только на сервере.", ephemeral: true);
-            return;
-        }
-
-        if (!recording.IsAdmin(caller))
+        if (!recording.IsAdmin(Context.User))
         {
             await RespondAsync("Команда доступна только администратору записи голоса.", ephemeral: true);
             return;
         }
 
         await DeferAsync(ephemeral: true);
-        var (_, message) = await training.StartAsync(user, voiceName, epochs, caller.Id);
+        var (_, message) = await training.StartAsync(user, voiceName, epochs, Context.User.Id);
         await FollowupAsync(message, ephemeral: true);
     }
 
@@ -59,13 +53,7 @@ public class VoiceTrainModule(
         [Summary("job", "ID задания или идентификатор голоса")]
         string job)
     {
-        if (Context.User is not SocketGuildUser caller)
-        {
-            await RespondAsync("Команда доступна только на сервере.", ephemeral: true);
-            return;
-        }
-
-        if (!recording.IsAdmin(caller))
+        if (!recording.IsAdmin(Context.User))
         {
             await RespondAsync("Команда доступна только администратору записи голоса.", ephemeral: true);
             return;
@@ -84,13 +72,7 @@ public class VoiceTrainModule(
     [SlashCommand("voice-train-refresh", "Перепроверить историю обучения и убрать записи удалённых моделей (администратор)")]
     public async Task VoiceTrainRefreshAsync()
     {
-        if (Context.User is not SocketGuildUser caller)
-        {
-            await RespondAsync("Команда доступна только на сервере.", ephemeral: true);
-            return;
-        }
-
-        if (!recording.IsAdmin(caller))
+        if (!recording.IsAdmin(Context.User))
         {
             await RespondAsync("Команда доступна только администратору записи голоса.", ephemeral: true);
             return;
@@ -112,13 +94,7 @@ public class VoiceTrainModule(
         [Summary("voice", "Идентификатор голоса (пусто — все голоса)")]
         string? voice = null)
     {
-        if (Context.User is not SocketGuildUser caller)
-        {
-            await RespondAsync("Команда доступна только на сервере.", ephemeral: true);
-            return;
-        }
-
-        if (!recording.IsAdmin(caller))
+        if (!recording.IsAdmin(Context.User))
         {
             await RespondAsync("Команда доступна только администратору записи голоса.", ephemeral: true);
             return;
@@ -137,13 +113,7 @@ public class VoiceTrainModule(
     [SlashCommand("voice-train-listjobs", "Показать задания обучения и кастомные голоса (администратор)")]
     public async Task VoiceTrainListJobsAsync()
     {
-        if (Context.User is not SocketGuildUser caller)
-        {
-            await RespondAsync("Команда доступна только на сервере.", ephemeral: true);
-            return;
-        }
-
-        if (!recording.IsAdmin(caller))
+        if (!recording.IsAdmin(Context.User))
         {
             await RespondAsync("Команда доступна только администратору записи голоса.", ephemeral: true);
             return;
@@ -166,13 +136,7 @@ public class VoiceTrainModule(
         [Summary("job", "ID задания или идентификатор голоса (пусто — текущее задание)")]
         string? job = null)
     {
-        if (Context.User is not SocketGuildUser caller)
-        {
-            await RespondAsync("Команда доступна только на сервере.", ephemeral: true);
-            return;
-        }
-
-        if (!recording.IsAdmin(caller))
+        if (!recording.IsAdmin(Context.User))
         {
             await RespondAsync("Команда доступна только администратору записи голоса.", ephemeral: true);
             return;
