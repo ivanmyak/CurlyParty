@@ -351,6 +351,11 @@ Host=postgresdb;Port=5432;Database=curlypartydb;Username=curlyparty;Password=cur
   ошибка. Когда статус становится `готово`, в `models/tts-models` уже лежат оба
   файла `ru_RU-<голос>-medium.onnx` и `.onnx.json`, а голос сразу появляется в
   `/talk` под коротким именем `<голос>`.
+- `/voice-train-cancel [job]` — отменить обучение. Без параметра отменяется
+  запущенное задание, а при его отсутствии — первое ожидающее в очереди;
+  `job` — ID задания или идентификатор голоса. Задание из очереди сразу убирается
+  и получает статус `отменено`; запущенный процесс обучения останавливается
+  сервисом `voice-trainer` по файлу-маркеру, рабочий каталог задания очищается.
 - `/voice-train-listjobs` — список заданий обучения и установленных кастомных голосов.
 - `/voice-train-refresh` — перепроверить историю обучения: удалить завершённые
   статусы, чьи модели уже отсутствуют в `models/tts-models`, и осиротевшие файлы
@@ -470,9 +475,9 @@ espeak-ng автоматически переключает их на англи
 - Обучение голоса (администратор записи голоса; проверка по связанному
   Discord-аккаунту): `/voice_record start|stop` (запись в голосовом канале)
   и `/voice_train <пользователь> [voice_name] [epochs]`,
-  `/voice_train_status <job или голос>`, `/voice_train_refresh`,
-  `/voice_train_clear [голос]`, `/voice_train_listjobs`. Также принимаются
-  варианты с дефисом (`/voice-train` и т. п.).
+  `/voice_train_cancel [job_id или голос]`, `/voice_train_status <job или голос>`,
+  `/voice_train_refresh`, `/voice_train_clear [голос]`, `/voice_train_listjobs`.
+  Также принимаются варианты с дефисом (`/voice-train`, `/voice-train-cancel` и т. п.).
 
 ## Как работает связка аккаунтов
 

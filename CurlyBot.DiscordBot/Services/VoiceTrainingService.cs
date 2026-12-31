@@ -45,6 +45,7 @@ public sealed class VoiceTrainingService
     private readonly string _jobsPath;
     private readonly string _statusPath;
     private readonly string _workPath;
+    private readonly string _cancelPath;
     private readonly string _modelsPath;
     private readonly int _defaultEpochs;
     private readonly int _maxEpochs;
@@ -74,6 +75,7 @@ public sealed class VoiceTrainingService
         _jobsPath = Path.Combine(trainingPath, "jobs");
         _statusPath = Path.Combine(trainingPath, "status");
         _workPath = Path.Combine(trainingPath, "work");
+        _cancelPath = Path.Combine(trainingPath, "cancel");
 
         var models = configuration["Tts:ModelsPath"];
         _modelsPath = Path.GetFullPath(string.IsNullOrWhiteSpace(models)
@@ -417,6 +419,235 @@ public sealed class VoiceTrainingService
         return (true, summary.ToString());
     }
 
+    /// <summary>
+    ///     Отменяет текущее или указанное задание обучения: создаёт файл-маркер отмены
+    ///     для сервиса <c>voice-trainer</c>, переводит статус в <c>cancelled</c>
+    ///     и убирает задание из очереди. Запущенный процесс обучения завершается
+    ///     сервисом <c>voice-trainer</c> при обнаружении маркера.
+    /// </summary>
+    /// <param name="jobId">ID задания или идентификатор голоса; пустое — текущее или первое в очереди задание.</param>
+    /// <param name="cancellationToken">Токен отмены.</param>
+    /// <returns>Признак успеха и сообщение для пользователя.</returns>
+    public async Task<(bool Ok, string Message)> CancelAsync(
+        string? jobId = null,
+        CancellationToken cancellationToken = default)
+    {
+        var key = string.IsNullOrWhiteSpace(jobId) ? null : jobId.Trim();
+        if (key is not null && key.StartsWith("job:", StringComparison.OrdinalIgnoreCase))
+            key = key[4..].Trim();
+        if (key is { Length: 0 })
+            key = null;
+
+        var statusFiles = await ReadStatusFilesAsync(cancellationToken);
+        var jobFiles = await ReadJobFilesAsync(cancellationToken);
+
+        var activeStatuses = statusFiles
+            .Where(entry => IsActiveState(entry.Status.State))
+            .ToList();
+        var activeStatusIds = activeStatuses
+            .Where(entry => !string.IsNullOrWhiteSpace(entry.Status.Id))
+            .Select(entry => entry.Status.Id!)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        string? targetStatusPath = null;
+        VoiceTrainingStatusDto? targetStatus = null;
+        string? targetJobPath = null;
+        VoiceTrainingJobDto? targetJob = null;
+
+        if (key is null)
+        {
+            var active = activeStatuses
+                .Where(entry => IsRunningState(entry.Status.State))
+                .OrderByDescending(entry => entry.Status.UpdatedAt ?? DateTimeOffset.MinValue)
+                .FirstOrDefault();
+            if (active.Status is null)
+            {
+                active = activeStatuses
+                    .OrderByDescending(entry => entry.Status.UpdatedAt ?? DateTimeOffset.MinValue)
+                    .FirstOrDefault();
+            }
+
+            if (active.Status is not null)
+            {
+                targetStatus = active.Status;
+                targetStatusPath = active.Path;
+            }
+            else
+            {
+                var terminalStatusIds = statusFiles
+                    .Where(entry => !IsActiveState(entry.Status.State))
+                    .Select(entry => entry.Status.Id)
+                    .Where(id => !string.IsNullOrWhiteSpace(id))
+                    .Select(id => id!)
+                    .ToHashSet(StringComparer.OrdinalIgnoreCase);
+                var pending = jobFiles
+                    .Where(entry => !string.IsNullOrWhiteSpace(entry.Job.Id) &&
+                                    !activeStatusIds.Contains(entry.Job.Id!) &&
+                                    !terminalStatusIds.Contains(entry.Job.Id!))
+                    .OrderBy(entry => entry.Job.CreatedAt ?? string.Empty, StringComparer.Ordinal)
+                    .FirstOrDefault();
+                if (pending.Job is null)
+                    return (false, "Активных и ожидающих заданий обучения нет.");
+                targetJob = pending.Job;
+                targetJobPath = pending.Path;
+            }
+        }
+        else
+        {
+            var activeById = activeStatuses.FirstOrDefault(entry =>
+                string.Equals(entry.Status.Id, key, StringComparison.OrdinalIgnoreCase));
+            if (activeById.Status is not null)
+            {
+                targetStatus = activeById.Status;
+                targetStatusPath = activeById.Path;
+            }
+            else
+            {
+                var pendingById = jobFiles.FirstOrDefault(entry =>
+                    string.Equals(entry.Job.Id, key, StringComparison.OrdinalIgnoreCase));
+                if (pendingById.Job is not null && !activeStatusIds.Contains(pendingById.Job.Id!))
+                {
+                    var knownStatus = statusFiles
+                        .Where(entry => string.Equals(entry.Status.Id, pendingById.Job.Id, StringComparison.OrdinalIgnoreCase))
+                        .OrderByDescending(entry => entry.Status.UpdatedAt ?? DateTimeOffset.MinValue)
+                        .FirstOrDefault();
+                    if (knownStatus.Status is null || IsActiveState(knownStatus.Status.State))
+                    {
+                        targetJob = pendingById.Job;
+                        targetJobPath = pendingById.Path;
+                    }
+                    else
+                    {
+                        return (false,
+                            $"Задание обучения «{key}» уже завершено ({FormatState(knownStatus.Status.State)}).");
+                    }
+                }
+            }
+
+            if (targetStatus is null && targetJob is null)
+            {
+                var byVoiceStatus = activeStatuses
+                    .Where(entry => string.Equals(entry.Status.VoiceId, key, StringComparison.OrdinalIgnoreCase))
+                    .OrderByDescending(entry => entry.Status.UpdatedAt ?? DateTimeOffset.MinValue)
+                    .FirstOrDefault();
+                if (byVoiceStatus.Status is not null)
+                {
+                    targetStatus = byVoiceStatus.Status;
+                    targetStatusPath = byVoiceStatus.Path;
+                }
+                else
+                {
+                    var byVoiceJob = jobFiles
+                        .Where(entry => string.Equals(entry.Job.VoiceId, key, StringComparison.OrdinalIgnoreCase) &&
+                                        !string.IsNullOrWhiteSpace(entry.Job.Id) &&
+                                        !activeStatusIds.Contains(entry.Job.Id!))
+                        .OrderBy(entry => entry.Job.CreatedAt ?? string.Empty, StringComparer.Ordinal)
+                        .FirstOrDefault();
+                    if (byVoiceJob.Job is not null)
+                    {
+                        var knownStatus = statusFiles
+                            .Where(entry => string.Equals(entry.Status.Id, byVoiceJob.Job.Id, StringComparison.OrdinalIgnoreCase))
+                            .OrderByDescending(entry => entry.Status.UpdatedAt ?? DateTimeOffset.MinValue)
+                            .FirstOrDefault();
+                        if (knownStatus.Status is null || IsActiveState(knownStatus.Status.State))
+                        {
+                            targetJob = byVoiceJob.Job;
+                            targetJobPath = byVoiceJob.Path;
+                        }
+                    }
+                }
+            }
+
+            if (targetStatus is null && targetJob is null)
+            {
+                var finished = statusFiles
+                    .Where(entry => string.Equals(entry.Status.Id, key, StringComparison.OrdinalIgnoreCase) ||
+                                    string.Equals(entry.Status.VoiceId, key, StringComparison.OrdinalIgnoreCase))
+                    .OrderByDescending(entry => entry.Status.UpdatedAt ?? DateTimeOffset.MinValue)
+                    .FirstOrDefault();
+                if (finished.Status is not null)
+                {
+                    return (false,
+                        $"Задание обучения «{key}» уже завершено ({FormatState(finished.Status.State)}).");
+                }
+
+                return (false, $"Задание обучения «{key}» не найдено.");
+            }
+        }
+
+        var id = (targetStatus?.Id ?? targetJob?.Id)?.Trim();
+        var voiceId = targetStatus?.VoiceId ?? targetJob?.VoiceId;
+        if (string.IsNullOrWhiteSpace(id))
+            return (false, "Не удалось определить задание для отмены.");
+        if (!string.Equals(id, Path.GetFileName(id), StringComparison.Ordinal))
+            return (false, "Некорректный идентификатор задания.");
+
+        var wasActive = targetStatus is not null;
+        var previousState = targetStatus?.State;
+        var jobFile = jobFiles.FirstOrDefault(entry =>
+            string.Equals(entry.Job.Id, id, StringComparison.OrdinalIgnoreCase));
+        var jobFilePath = targetJobPath ?? jobFile.Path;
+
+        try
+        {
+            Directory.CreateDirectory(_cancelPath);
+            await File.WriteAllTextAsync(
+                Path.Combine(_cancelPath, id + ".cancel"),
+                DateTimeOffset.UtcNow.ToString("O"),
+                cancellationToken);
+
+            var status = targetStatus ?? new VoiceTrainingStatusDto
+            {
+                Id = id,
+                VoiceId = targetJob?.VoiceId ?? string.Empty,
+                UserId = targetJob?.UserId,
+                Username = targetJob?.Username,
+                DisplayName = targetJob?.DisplayName,
+                Sessions = targetJob?.Sessions,
+                Epochs = targetJob?.Epochs,
+                RequestedBy = targetJob?.RequestedBy,
+                CreatedAt = targetJob?.CreatedAt,
+                Progress = 0.0
+            };
+            status.Id = id;
+            status.State = "cancelled";
+            status.Message = wasActive
+                ? "Обучение отменено пользователем."
+                : "Задание отменено до начала обучения.";
+            status.Error = null;
+            status.UpdatedAt = DateTimeOffset.UtcNow;
+
+            Directory.CreateDirectory(_statusPath);
+            var statusPath = targetStatusPath ?? Path.Combine(_statusPath, id + ".json");
+            var tempPath = statusPath + ".tmp";
+            await File.WriteAllTextAsync(
+                tempPath,
+                JsonSerializer.Serialize(status, JobJsonOptions),
+                cancellationToken);
+            File.Move(tempPath, statusPath, overwrite: true);
+
+            if (!string.IsNullOrEmpty(jobFilePath))
+                TryDeleteFile(jobFilePath);
+
+            if (!wasActive)
+                TryDeleteWorkDirectory(id);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Не удалось отменить задание обучения {JobId}", id);
+            return (false, $"Не удалось отменить задание обучения: {ex.Message}");
+        }
+
+        _logger.LogInformation(
+            "Отменено задание обучения {JobId}: voice={VoiceId}, active={WasActive}",
+            id, voiceId, wasActive);
+
+        return wasActive
+            ? (true, $"Отмена задания `{id}` (голос `{voiceId ?? "?"}`) запрошена: " +
+                     $"текущее обучение ({FormatState(previousState)}) будет остановлено.")
+            : (true, $"Задание `{id}` (голос `{voiceId ?? "?"}`) отменено и удалено из очереди.");
+    }
+
     /// <summary>Возвращает статус задания обучения по его ID или идентификатору голоса.</summary>
     /// <param name="query">ID задания или идентификатор голоса.</param>
     /// <param name="cancellationToken">Токен отмены.</param>
@@ -641,6 +872,9 @@ public sealed class VoiceTrainingService
     private static bool IsActiveState(string? state) =>
         state?.ToLowerInvariant() is "queued" or "preparing" or "transcribing" or "training" or "exporting";
 
+    private static bool IsRunningState(string? state) =>
+        state?.ToLowerInvariant() is "preparing" or "transcribing" or "training" or "exporting";
+
     private static string FormatState(string? state) => state?.ToLowerInvariant() switch
     {
         "queued" => "в очереди",
@@ -650,6 +884,7 @@ public sealed class VoiceTrainingService
         "exporting" => "экспорт модели",
         "completed" => "готово",
         "failed" => "ошибка",
+        "cancelled" => "отменено",
         _ => state ?? "неизвестно"
     };
 
@@ -1096,6 +1331,7 @@ public sealed class VoiceTrainingService
         public string? DisplayName { get; set; }
         public string[]? Sessions { get; set; }
         public int? Epochs { get; set; }
+        public string? RequestedBy { get; set; }
         public string? CreatedAt { get; set; }
     }
 }

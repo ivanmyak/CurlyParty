@@ -229,6 +229,103 @@ public sealed class VoiceTrainingServiceTests : IDisposable
         Assert.Contains("Активные и ожидающие задания не тронуты: 1", messageAll);
     }
 
+    [Fact]
+    public async Task CancelAsync_WithoutArgument_CancelsRunningJobAndWritesMarker()
+    {
+        var statusDir = Path.Combine(TrainingPath, "status");
+        var jobsDir = Path.Combine(TrainingPath, "jobs");
+        var workDir = Path.Combine(TrainingPath, "work");
+        Directory.CreateDirectory(statusDir);
+        Directory.CreateDirectory(jobsDir);
+        await WriteStatusAsync(statusDir, "varvara-1", "varvara", "training");
+        await WriteJobAsync(jobsDir, "varvara-1", "varvara");
+        Directory.CreateDirectory(Path.Combine(workDir, "varvara-1"));
+        var service = CreateService();
+
+        var (ok, message) = await service.CancelAsync();
+
+        Assert.True(ok, message);
+        Assert.Contains("varvara-1", message);
+        Assert.True(File.Exists(Path.Combine(TrainingPath, "cancel", "varvara-1.cancel")));
+        Assert.False(File.Exists(Path.Combine(jobsDir, "varvara-1.json")));
+        Assert.True(Directory.Exists(Path.Combine(workDir, "varvara-1")));
+        using var status = JsonDocument.Parse(await File.ReadAllTextAsync(Path.Combine(statusDir, "varvara-1.json")));
+        Assert.Equal("cancelled", status.RootElement.GetProperty("state").GetString());
+    }
+
+    [Fact]
+    public async Task CancelAsync_WithJobId_CancelsQueuedJobOnly()
+    {
+        var statusDir = Path.Combine(TrainingPath, "status");
+        var jobsDir = Path.Combine(TrainingPath, "jobs");
+        Directory.CreateDirectory(statusDir);
+        Directory.CreateDirectory(jobsDir);
+        await WriteStatusAsync(statusDir, "active-1", "active", "training");
+        await WriteJobAsync(jobsDir, "active-1", "active");
+        await WriteJobAsync(jobsDir, "queued-1", "roma");
+        var service = CreateService();
+
+        var (ok, message) = await service.CancelAsync("queued-1");
+
+        Assert.True(ok, message);
+        Assert.Contains("удалено из очереди", message);
+        Assert.False(File.Exists(Path.Combine(jobsDir, "queued-1.json")));
+        Assert.True(File.Exists(Path.Combine(jobsDir, "active-1.json")));
+        Assert.True(File.Exists(Path.Combine(statusDir, "active-1.json")));
+        Assert.True(File.Exists(Path.Combine(TrainingPath, "cancel", "queued-1.cancel")));
+        using var status = JsonDocument.Parse(await File.ReadAllTextAsync(Path.Combine(statusDir, "queued-1.json")));
+        Assert.Equal("cancelled", status.RootElement.GetProperty("state").GetString());
+        Assert.Equal("roma", status.RootElement.GetProperty("voiceId").GetString());
+    }
+
+    [Fact]
+    public async Task CancelAsync_WithoutArgument_PicksFirstQueuedJob_WhenNothingRunning()
+    {
+        var statusDir = Path.Combine(TrainingPath, "status");
+        var jobsDir = Path.Combine(TrainingPath, "jobs");
+        Directory.CreateDirectory(statusDir);
+        Directory.CreateDirectory(jobsDir);
+        await WriteJobAsync(jobsDir, "queued-2", "second", new DateTimeOffset(2026, 1, 2, 0, 0, 0, TimeSpan.Zero));
+        await WriteJobAsync(jobsDir, "queued-1", "first", new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero));
+        await WriteStatusAsync(statusDir, "done-1", "done", "completed");
+        var service = CreateService();
+
+        var (ok, message) = await service.CancelAsync();
+
+        Assert.True(ok, message);
+        Assert.Contains("queued-1", message);
+        Assert.False(File.Exists(Path.Combine(jobsDir, "queued-1.json")));
+        Assert.True(File.Exists(Path.Combine(jobsDir, "queued-2.json")));
+    }
+
+    [Fact]
+    public async Task CancelAsync_TerminalJob_ReturnsErrorWithoutChanges()
+    {
+        var statusDir = Path.Combine(TrainingPath, "status");
+        Directory.CreateDirectory(statusDir);
+        await WriteStatusAsync(statusDir, "done-1", "done", "completed");
+        var service = CreateService();
+
+        var (ok, message) = await service.CancelAsync("done-1");
+
+        Assert.False(ok);
+        Assert.Contains("уже завершено", message);
+        Assert.False(File.Exists(Path.Combine(TrainingPath, "cancel", "done-1.cancel")));
+        using var status = JsonDocument.Parse(await File.ReadAllTextAsync(Path.Combine(statusDir, "done-1.json")));
+        Assert.Equal("completed", status.RootElement.GetProperty("state").GetString());
+    }
+
+    [Fact]
+    public async Task CancelAsync_NoJobs_ReturnsError()
+    {
+        var service = CreateService();
+
+        var (ok, message) = await service.CancelAsync();
+
+        Assert.False(ok);
+        Assert.Contains("нет", message, StringComparison.OrdinalIgnoreCase);
+    }
+
     private static async Task WriteStatusAsync(
         string directory,
         string id,
@@ -248,7 +345,11 @@ public sealed class VoiceTrainingServiceTests : IDisposable
             }));
     }
 
-    private static async Task WriteJobAsync(string directory, string id, string voiceId)
+    private static async Task WriteJobAsync(
+        string directory,
+        string id,
+        string voiceId,
+        DateTimeOffset? createdAt = null)
     {
         await File.WriteAllTextAsync(
             Path.Combine(directory, id + ".json"),
@@ -256,7 +357,7 @@ public sealed class VoiceTrainingServiceTests : IDisposable
             {
                 id,
                 voiceId,
-                createdAt = DateTimeOffset.UtcNow
+                createdAt = createdAt ?? DateTimeOffset.UtcNow
             }));
     }
 

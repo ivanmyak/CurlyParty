@@ -33,6 +33,7 @@ MODELS_DIR = Path(os.environ.get("TTS_MODELS_DIR", "/app/models"))
 JOBS_DIR = TRAINING_DIR / "jobs"
 STATUS_DIR = TRAINING_DIR / "status"
 WORK_DIR = TRAINING_DIR / "work"
+CANCEL_DIR = TRAINING_DIR / "cancel"
 
 POLL_SECONDS = float(os.environ.get("TRAIN_POLL_SECONDS", "2"))
 DEFAULT_EPOCHS = int(os.environ.get("TRAIN_DEFAULT_EPOCHS", "50"))
@@ -95,6 +96,49 @@ def write_status(
         "updatedAt": iso_now(),
     }
     atomic_write_json(STATUS_DIR / f"{job['id']}.json", payload)
+
+
+class JobCancelled(Exception):
+    """Задание отменено пользователем через /voice-train-cancel."""
+
+
+def cancel_marker(job_id: str) -> Path:
+    return CANCEL_DIR / f"{job_id}.cancel"
+
+
+def is_cancel_requested(job_id: str) -> bool:
+    return bool(job_id) and cancel_marker(job_id).is_file()
+
+
+def clear_cancel_marker(job_id: str) -> None:
+    if job_id:
+        cancel_marker(job_id).unlink(missing_ok=True)
+
+
+def check_cancelled(job: dict) -> None:
+    job_id = str(job.get("id") or "").strip()
+    if is_cancel_requested(job_id):
+        raise JobCancelled(job_id)
+
+
+def stop_process(process: subprocess.Popen) -> None:
+    try:
+        process.terminate()
+        process.wait(timeout=5)
+    except Exception:  # noqa: BLE001
+        try:
+            process.kill()
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def cleanup_stale_cancel_markers() -> None:
+    if not CANCEL_DIR.is_dir():
+        return
+    for marker in CANCEL_DIR.glob("*.cancel"):
+        job_id = marker.name[: -len(".cancel")]
+        if job_id and not (JOBS_DIR / f"{job_id}.json").is_file():
+            marker.unlink(missing_ok=True)
 
 
 def tail_file(path: Path, lines: int = 25) -> str | None:
@@ -216,7 +260,9 @@ def split_intervals(intervals: list[tuple[float, float]]) -> list[tuple[float, f
     return chunks
 
 
-def extract_chunks(sources: list[Path], wav_dir: Path) -> list[tuple[Path, float]]:
+def extract_chunks(
+    sources: list[Path], wav_dir: Path, job: dict | None = None
+) -> list[tuple[Path, float]]:
     wav_dir.mkdir(parents=True, exist_ok=True)
     # Недописанные при аварийном останове файлы не должны попасть в датасет.
     for stale in wav_dir.glob("*.part.wav"):
@@ -224,12 +270,16 @@ def extract_chunks(sources: list[Path], wav_dir: Path) -> list[tuple[Path, float
     chunks: list[tuple[Path, float]] = []
     index = 0
     for source in sources:
+        if job is not None:
+            check_cancelled(job)
         duration = wav_duration(source)
         if not duration or duration < MIN_CHUNK_SECONDS:
             LOG.info("Пропускаю слишком короткую запись %s", source)
             continue
         intervals = speech_intervals(source, duration)
         for start, end in split_intervals(intervals):
+            if job is not None:
+                check_cancelled(job)
             index += 1
             target = wav_dir / f"utt_{index:04d}.wav"
             if target.is_file() and target.stat().st_size > 44:
@@ -330,6 +380,7 @@ def load_transcripts(path: Path) -> dict[str, str]:
 
 
 def build_dataset(job: dict, work: Path) -> tuple[Path, Path, float, int]:
+    check_cancelled(job)
     write_status(job, "preparing", "Ищу записи пользователя и вырезаю фрагменты речи", progress=0.05)
     sources = find_user_audio(job)
     if not sources:
@@ -347,7 +398,7 @@ def build_dataset(job: dict, work: Path) -> tuple[Path, Path, float, int]:
         return existing
 
     dataset_dir.mkdir(parents=True, exist_ok=True)
-    chunks = extract_chunks(sources, wav_dir)
+    chunks = extract_chunks(sources, wav_dir, job)
     if not chunks:
         raise RuntimeError("В записях не удалось выделить фрагменты речи.")
 
@@ -357,6 +408,7 @@ def build_dataset(job: dict, work: Path) -> tuple[Path, Path, float, int]:
     lines: list[str] = []
     total_seconds = 0.0
     for chunk_index, (chunk_path, duration) in enumerate(chunks, start=1):
+        check_cancelled(job)
         name = chunk_path.name
         if name in transcripts:
             text = transcripts[name]
@@ -373,6 +425,7 @@ def build_dataset(job: dict, work: Path) -> tuple[Path, Path, float, int]:
             except Exception as exc:  # noqa: BLE001
                 LOG.warning("Ошибка распознавания %s: %s", chunk_path, exc)
                 text = ""
+            check_cancelled(job)
             transcripts[name] = text
             atomic_write_json(transcripts_path, transcripts)
         if not text:
@@ -429,6 +482,7 @@ def read_training_done(work: Path) -> Path | None:
 
 
 def run_training(job: dict, work: Path, dataset_dir: Path, metadata_path: Path) -> Path:
+    check_cancelled(job)
     voice_id = job["voiceId"]
     epochs = int(job.get("epochs") or DEFAULT_EPOCHS)
     cache_dir = work / "cache"
@@ -497,9 +551,12 @@ def run_training(job: dict, work: Path, dataset_dir: Path, metadata_path: Path) 
         last_update = 0.0
         while process.poll() is None:
             time.sleep(2)
+            if is_cancel_requested(str(job["id"])):
+                stop_process(process)
+                raise JobCancelled(str(job["id"]))
             now = time.monotonic()
             if now > deadline:
-                process.kill()
+                stop_process(process)
                 raise RuntimeError(f"Обучение превысило лимит {TRAIN_TIMEOUT_HOURS:g} ч.")
             if now - last_update >= 30:
                 last_update = now
@@ -512,12 +569,15 @@ def run_training(job: dict, work: Path, dataset_dir: Path, metadata_path: Path) 
                     progress=0.5,
                     log_tail=tail_file(log_path, 5),
                 )
+        if is_cancel_requested(str(job["id"])):
+            raise JobCancelled(str(job["id"]))
         if process.returncode != 0:
             raise RuntimeError(
                 f"piper_tts.train завершился с кодом {process.returncode}: "
                 f"{tail_file(log_path, 5) or 'нет вывода'}"
             )
 
+    check_cancelled(job)
     checkpoints = sorted(work.rglob("*.ckpt"), key=lambda p: p.stat().st_mtime)
     if not checkpoints:
         raise RuntimeError("Обучение завершилось, но checkpoint .ckpt не найден.")
@@ -532,6 +592,7 @@ def run_training(job: dict, work: Path, dataset_dir: Path, metadata_path: Path) 
 
 
 def export_voice(job: dict, work: Path, checkpoint: Path) -> str:
+    check_cancelled(job)
     voice_id = job["voiceId"]
     model_name = f"ru_RU-{voice_id}-medium.onnx"
     export_path = work / model_name
@@ -543,14 +604,24 @@ def export_voice(job: dict, work: Path, checkpoint: Path) -> str:
         "--checkpoint", str(checkpoint),
         "--output-file", str(export_path),
     ]
-    result = subprocess.run(command, cwd=str(work), capture_output=True, text=True, check=False)
-    log_path.write_text((result.stdout or "") + (result.stderr or ""), encoding="utf-8")
-    if result.returncode != 0 or not export_path.is_file():
+    with log_path.open("w", encoding="utf-8", errors="replace") as log_file:
+        process = subprocess.Popen(
+            command, cwd=str(work), stdout=log_file, stderr=subprocess.STDOUT
+        )
+        while process.poll() is None:
+            time.sleep(1)
+            if is_cancel_requested(str(job["id"])):
+                stop_process(process)
+                raise JobCancelled(str(job["id"]))
+    if is_cancel_requested(str(job["id"])):
+        raise JobCancelled(str(job["id"]))
+    if process.returncode != 0 or not export_path.is_file():
         raise RuntimeError(
-            f"Экспорт ONNX завершился с кодом {result.returncode}: "
+            f"Экспорт ONNX завершился с кодом {process.returncode}: "
             f"{tail_file(log_path, 5) or 'нет вывода'}"
         )
 
+    check_cancelled(job)
     MODELS_DIR.mkdir(parents=True, exist_ok=True)
     target_onnx = MODELS_DIR / model_name
     tmp_onnx = MODELS_DIR / (model_name + ".tmp")
@@ -574,6 +645,12 @@ def process_job(job: dict) -> None:
     job["id"] = job_id
     job["voiceId"] = voice_id
     work = WORK_DIR / job_id
+    if is_cancel_requested(job_id):
+        write_status(job, "cancelled", "Задание отменено до начала обучения.", progress=0.0)
+        clear_cancel_marker(job_id)
+        shutil.rmtree(work, ignore_errors=True)
+        LOG.info("Задание %s отменено до начала обучения", job_id)
+        return
     resuming = (work / "dataset").exists() or (work / "lightning").exists()
     work.mkdir(parents=True, exist_ok=True)
     write_status(job, "queued", "Задание принято в работу", progress=0.0)
@@ -588,6 +665,7 @@ def process_job(job: dict) -> None:
         LOG.info("Датасет %s: %d фрагментов, %.1f с речи", job_id, clips, seconds)
         checkpoint = run_training(job, work, dataset_dir, metadata_path)
         model_name = export_voice(job, work, checkpoint)
+        check_cancelled(job)
         write_status(
             job,
             "completed",
@@ -596,6 +674,10 @@ def process_job(job: dict) -> None:
             model_file=model_name,
         )
         LOG.info("Задание %s завершено: %s", job_id, model_name)
+    except JobCancelled:
+        LOG.info("Задание %s отменено пользователем", job_id)
+        write_status(job, "cancelled", "Обучение отменено пользователем.", progress=0.0)
+        shutil.rmtree(work, ignore_errors=True)
     except Exception as exc:  # noqa: BLE001
         LOG.exception("Задание %s завершилось ошибкой", job_id)
         write_status(
@@ -605,6 +687,8 @@ def process_job(job: dict) -> None:
             error=str(exc),
             log_tail=tail_file(work / "train.log", 15) or tail_file(work / "export.log", 15),
         )
+    finally:
+        clear_cancel_marker(job_id)
 
 
 def main() -> int:
@@ -616,6 +700,7 @@ def main() -> int:
     JOBS_DIR.mkdir(parents=True, exist_ok=True)
     STATUS_DIR.mkdir(parents=True, exist_ok=True)
     WORK_DIR.mkdir(parents=True, exist_ok=True)
+    CANCEL_DIR.mkdir(parents=True, exist_ok=True)
     MODELS_DIR.mkdir(parents=True, exist_ok=True)
     LOG.info(
         "voice-trainer запущен: samples=%s, jobs=%s, models=%s, asr=%s",
@@ -624,11 +709,15 @@ def main() -> int:
 
     try:
         while True:
+            cleanup_stale_cancel_markers()
             for job_path in sorted(JOBS_DIR.glob("*.json")):
                 if job_path.name.endswith(".tmp"):
                     continue
                 try:
                     job = json.loads(job_path.read_text(encoding="utf-8-sig"))
+                except FileNotFoundError:
+                    # Задание отменили и удалили из очереди, пока шло предыдущее.
+                    continue
                 except (OSError, ValueError) as exc:
                     LOG.error("Не удалось прочитать задание %s: %s", job_path, exc)
                     job_path.unlink(missing_ok=True)

@@ -47,6 +47,7 @@ public sealed class TelegramBotService(
         new() { Command = "give_me_this", Description = "Скачать материал из ссылки файлом" },
         new() { Command = "voice_train", Description = "Обучить голос (администратор)" },
         new() { Command = "voice_record", Description = "Записать голосовые образцы (администратор)" },
+        new() { Command = "voice_train_cancel", Description = "Отменить обучение голоса (администратор)" },
         new() { Command = "voice_train_status", Description = "Статус обучения голоса (администратор)" },
         new() { Command = "voice_train_refresh", Description = "Обновить историю обучения (администратор)" },
         new() { Command = "voice_train_clear", Description = "Очистить завершённые обучения (администратор)" },

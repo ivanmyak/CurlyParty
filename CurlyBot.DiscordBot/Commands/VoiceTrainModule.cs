@@ -153,4 +153,33 @@ public class VoiceTrainModule(
         var (_, message) = await training.ListJobsAsync();
         await FollowupAsync(message, ephemeral: true);
     }
+
+    /// <summary>
+    ///     Отменяет текущее обучение или указанное задание из очереди.
+    ///     Без параметра отменяется запущенное задание, а при его отсутствии —
+    ///     первое ожидающее в очереди.
+    /// </summary>
+    /// <param name="job">ID задания или идентификатор голоса; пустое — текущее задание.</param>
+    /// <returns>Задача ответа на команду.</returns>
+    [SlashCommand("voice-train-cancel", "Отменить текущее или указанное задание обучения (администратор)")]
+    public async Task VoiceTrainCancelAsync(
+        [Summary("job", "ID задания или идентификатор голоса (пусто — текущее задание)")]
+        string? job = null)
+    {
+        if (Context.User is not SocketGuildUser caller)
+        {
+            await RespondAsync("Команда доступна только на сервере.", ephemeral: true);
+            return;
+        }
+
+        if (!recording.IsAdmin(caller))
+        {
+            await RespondAsync("Команда доступна только администратору записи голоса.", ephemeral: true);
+            return;
+        }
+
+        await DeferAsync(ephemeral: true);
+        var (_, message) = await training.CancelAsync(job);
+        await FollowupAsync(message, ephemeral: true);
+    }
 }

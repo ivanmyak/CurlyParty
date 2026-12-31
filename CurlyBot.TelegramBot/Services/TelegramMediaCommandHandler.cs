@@ -23,6 +23,7 @@ public sealed class TelegramMediaCommandHandler(
         "/give_me_this",
         "/voice_train", "/voice-train",
         "/voice_record", "/voice-record",
+        "/voice_train_cancel", "/voice-train-cancel",
         "/voice_train_status", "/voice-train-status",
         "/voice_train_refresh", "/voice-train-refresh",
         "/voice_train_clear", "/voice-train-clear",
@@ -181,6 +182,13 @@ public sealed class TelegramMediaCommandHandler(
                 if (tokens.Count == 0)
                     return new TelegramActionResult(false, "Использование: /voice_train_status <job или голос>.");
                 arguments["job"] = string.Join(' ', tokens);
+                break;
+            case "/voice_train_cancel":
+            case "/voice-train-cancel":
+                if (tokens.Count > 1)
+                    return new TelegramActionResult(false, "Использование: /voice_train_cancel [job_id|голос].");
+                if (tokens.Count == 1)
+                    arguments["job"] = tokens[0];
                 break;
             case "/voice_train_clear":
             case "/voice-train-clear":

@@ -118,6 +118,7 @@ public sealed class TelegramCommandHandler(
             "Обучение голоса (администратор записи голоса):\n" +
             "/voice_record start|stop — запись голосовых образцов в вашем голосовом канале Discord\n" +
             "/voice_train <пользователь> [voice_name] [epochs] — запустить обучение\n" +
+            "/voice_train_cancel [job_id или голос] — отменить текущее или указанное задание обучения\n" +
             "/voice_train_status <job или голос>, /voice_train_refresh, /voice_train_clear [голос], /voice_train_listjobs\n\n" +
             "Просто /talk (без текста) открывает меню: заполните параметры кнопками и обычными сообщениями,\n" +
             "готовую команду бот отправит сам, когда будет задан текст.\n" +

@@ -155,6 +155,7 @@ public sealed class DiscordActionRequestService
             {
                 "voice-train" => await HandleVoiceTrainStartAsync(member, args, cancellationToken),
                 "voice-train-status" => await _training.GetStatusAsync(GetArg(args, "job") ?? string.Empty),
+                "voice-train-cancel" => await _training.CancelAsync(GetArg(args, "job")),
                 "voice-train-refresh" => await _training.RefreshAsync(),
                 "voice-train-clear" => await _training.ClearAsync(GetArg(args, "voice")),
                 "voice-train-listjobs" => await _training.ListJobsAsync(),
