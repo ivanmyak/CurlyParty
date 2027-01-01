@@ -233,7 +233,8 @@ public sealed class TelegramMediaCommandHandler(
                 }
 
                 arguments["action"] = "start";
-                if (tokens.Count >= 2)
+                // Прочерк вместо пользователя означает запись инициатора с заданной длительностью.
+                if (tokens.Count >= 2 && tokens[1] != "-")
                     arguments["record_user"] = tokens[1];
                 if (tokens.Count == 3)
                 {

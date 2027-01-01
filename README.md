@@ -310,8 +310,9 @@ Host=postgresdb;Port=5432;Database=curlypartydb;Username=curlyparty;Password=cur
   предыдущему из истории.
 - `/play_clean [clean_current]` — очистить очередь, оставив текущий трек; с
   `clean_current=true` также остановить и убрать текущий.
-- `/play_queue_swap <index_1> <index_2>` — поменять местами два трека в очереди
-  (позиции 1, 2, … из списка «Следующие треки» в `/play_list`); параметры
+- `/play_queue_swap <index_1> <index_2>` — поменять местами два трека из списка
+  «Далее» в `/play_list` (текущий трек занимает позицию 1, следующие — 2, 3, …;
+  текущий трек не переставляется); параметры
   поддерживают автодополнение с названиями треков.
 - `/play_queue_remove <index>` — удалить трек из очереди по позиции (с
   автодополнением).
@@ -468,6 +469,13 @@ espeak-ng автоматически переключает их на англи
   у себя, автор — у себя.
 - `/cancel` — закрыть незавершённый мастер. Любая другая команда тоже
   прерывает сценарий. Черновик живёт 10 минут и хранится только в памяти бота.
+- Команды с параметрами (`/play_this`, `/give_me_this`, `/play_clean`,
+  `/play_queue_swap`, `/play_queue_remove`, `/voice_record`, `/voice_train`,
+  `/voice_train_cancel`, `/voice_train_status`, `/voice_train_clear`,
+  `/linkme`, `/linkuser`, `/linkstatus`, `/unlinkuser`) без аргументов тоже
+  открывают мастер с inline-кнопками: текстовые поля, переключатели, выбор из
+  списка, выбор пользователя и кнопки «Выполнить» / «Отмена». Текстовый ввод
+  параметров после команды продолжает работать.
 - `/linkme <@username|ссылка|ID>`, `/unlinkme`, `/linkstatus` — связки.
 - `/linkuser <пользователь> <@username|ссылка|ID>` и `/unlinkuser` — команды
   администратора. Администратор определяется по `Telegram__AdminUserIds`
@@ -480,6 +488,8 @@ espeak-ng автоматически переключает их на англи
   `/play_list`, `/play_pause`, `/play_stop`, `/play_play`, `/play_next`,
   `/play_prev`, `/play_clean [true|false]`, `/play_queue_swap <поз. 1> <поз. 2>`,
   `/play_queue_remove <позиция>` работают с той же очередью Discord-бота.
+  В `/play_list` текущий трек занимает позицию 1, следующие — 2+;
+  `/play_queue_remove 1` удаляет текущий и запускает следующий.
 - `/give_me_this <ссылка> [format=mp3|m4a|ogg|mp4] [items=1,3-5] [merge=true] [archive=true] [archive_format=zip|tar_gz]`
   скачивает материал по ссылке и присылает файлы в чат Telegram по мере
   готовности: видео `mp4` (H.264/AAC, `+faststart`) отправляется как видео для
@@ -523,8 +533,8 @@ espeak-ng автоматически переключает их на англи
 | Область | Что проверяется |
 | --- | --- |
 | `Contracts` и разбор команд Telegram | `AccountQuery`, `AccountPeople`, `TelegramCommandParser` (`SplitCommand`, `ParseFlags`, `LooksLikeReference`), `TtsVoices`, `TtsVoiceCatalog`, `LateMessage` |
-| `CurlyBot.TelegramBot` | `TelegramSender` (доставка, блокировки, голос), `TelegramTalkDialogHandler` (мастер `/talk`, кнопки, голос, получатели), `TalkDialogState` |
-| `CurlyBot.DiscordBot` | `VoiceTrainingService`: поиск записей по пользователю, задание для `voice-trainer`, статусы обучения |
+| `CurlyBot.TelegramBot` | `TelegramSender` (доставка, блокировки, голос), `TelegramTalkDialogHandler` (мастер `/talk`, кнопки, голос, получатели), `TelegramCommandDialogHandler` (мастер параметров команд), `TalkDialogState`, `CommandDialogState` |
+| `CurlyBot.DiscordBot` | `VoiceTrainingService`: поиск записей по пользователю, задание для `voice-trainer`, статусы обучения; `MusicPlaybackQueue`: нумерация позиций, очистка, перестановка и удаление треков |
 | `CurlyBot.Messaging` | публикация JSON в RabbitMQ, обработка события consumer'ом, повторы через `.retry` и отправка в DLQ |
 | `CurlyBot.Clients` | `SpeechSynthesisClient` (публикация запроса, ответ, ошибка, таймаут), `CrossPlatformDeliveryClient` |
 | `CurlyBot.SpeechService` | `SpeechSynthesisService`: выбор голоса и обученной модели, кэш `<хэш>_<голос>`, ошибки HTTP |

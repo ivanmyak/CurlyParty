@@ -47,7 +47,7 @@ public sealed class MusicCommandService
 
         if (snapshot.Current is { } current)
         {
-            lines.Add($"Сейчас: {FormatTrackHeading(current, 120)}");
+            lines.Add($"▶ Сейчас (позиция 1): {FormatTrackHeading(current, 120)}");
             lines.Add($"<{current.Url}>");
         }
         else
@@ -55,14 +55,15 @@ public sealed class MusicCommandService
             lines.Add("Сейчас ничего не играет.");
         }
 
+        var upcomingStart = snapshot.Current is not null ? 2 : 1;
         if (snapshot.Upcoming.Count > 0)
         {
             lines.Add(string.Empty);
-            lines.Add($"Следующие треки ({snapshot.Upcoming.Count}): Управление — /play_queue_swap, /play_queue_remove.");
+            lines.Add($"Далее ({snapshot.Upcoming.Count}): нумерация для /play_queue_swap и /play_queue_remove.");
 
             var limit = Math.Min(snapshot.Upcoming.Count, MaxListedUpcoming);
             for (var i = 0; i < limit; i++)
-                lines.Add($"{i + 1}. {FormatTrackHeading(snapshot.Upcoming[i])}");
+                lines.Add($"{upcomingStart + i}. {FormatTrackHeading(snapshot.Upcoming[i])}");
 
             if (snapshot.Upcoming.Count > limit)
                 lines.Add($"…и ещё {snapshot.Upcoming.Count - limit} трек(ов).");
@@ -70,13 +71,16 @@ public sealed class MusicCommandService
         else
         {
             lines.Add(string.Empty);
-            lines.Add("Очередь следующих треков пуста.");
+            lines.Add(snapshot.Current is not null
+                ? "Далее треков нет — после текущего воспроизведение остановится. " +
+                  "Снять текущий трек: /play_queue_remove 1 или /play_clean true."
+                : "Очередь воспроизведения пуста.");
         }
 
         if (snapshot.History.Count > 0)
         {
             lines.Add(string.Empty);
-            lines.Add($"История ({snapshot.History.Count}):");
+            lines.Add($"История — уже сыграно ({snapshot.History.Count}, от старых к новым):");
 
             var skip = Math.Max(0, snapshot.History.Count - MaxListedHistory);
             if (skip > 0)

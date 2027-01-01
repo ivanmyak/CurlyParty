@@ -89,6 +89,12 @@ public sealed class MusicPlaybackQueue
     /// <summary>Количество треков в очереди после текущего.</summary>
     public int UpcomingCount => _upcoming.Count;
 
+    /// <summary>
+    ///     Общее число позиций очереди для команд /play_list, /play_queue_swap и
+    ///     /play_queue_remove: текущий трек занимает позицию 1, если он есть.
+    /// </summary>
+    public int PositionCount => (Current is not null ? 1 : 0) + _upcoming.Count;
+
     /// <summary>Количество треков в истории.</summary>
     public int HistoryCount => _history.Count;
 

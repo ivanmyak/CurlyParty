@@ -354,10 +354,12 @@ public sealed class MusicPlayerService
             return new MusicOperationResult(false, "Очередь воспроизведения уже пуста.");
 
         int removed;
+        bool hadCurrent;
         MusicTrackStream? prefetch;
         lock (session.Sync)
         {
             removed = session.Queue.Clean(cleanCurrent);
+            hadCurrent = session.Queue.Current is not null;
             session.FadeOutRequested = false;
             prefetch = TakePrefetchedLocked(session);
 
@@ -377,7 +379,13 @@ public sealed class MusicPlayerService
 
         PersistState();
         if (removed == 0)
-            return new MusicOperationResult(true, "Очередь уже пуста.");
+        {
+            return new MusicOperationResult(
+                true,
+                hadCurrent
+                    ? "Очередь следующих треков уже пуста; текущий трек продолжает играть."
+                    : "Очередь воспроизведения уже пуста.");
+        }
 
         return cleanCurrent
             ? new MusicOperationResult(true, "🧹 Очередь и текущее воспроизведение очищены.")
@@ -401,24 +409,38 @@ public sealed class MusicPlayerService
         MusicTrackStream? prefetch;
         lock (session.Sync)
         {
-            var count = session.Queue.UpcomingCount;
+            var count = session.Queue.PositionCount;
             if (count == 0)
-                return new MusicOperationResult(false, "Очередь следующих треков пуста.");
+                return new MusicOperationResult(false, "Очередь воспроизведения пуста.");
+
+            var hasCurrent = session.Queue.Current is not null;
+            if (hasCurrent && count == 1)
+                return new MusicOperationResult(false, "Очередь следующих треков пуста: сейчас играет только текущий трек.");
+
+            if (hasCurrent && (firstIndex == 1 || secondIndex == 1))
+            {
+                return new MusicOperationResult(
+                    false,
+                    $"Текущий трек (позиция 1) не переставляется. Укажите позиции следующих треков: 2–{count}.");
+            }
 
             if (firstIndex < 1 || firstIndex > count || secondIndex < 1 || secondIndex > count)
                 return new MusicOperationResult(false, $"Укажите позиции треков от 1 до {count}.");
 
+            var offset = hasCurrent ? 1 : 0;
+            var upcomingFirst = firstIndex - offset;
+            var upcomingSecond = secondIndex - offset;
             if (firstIndex == secondIndex)
             {
-                var title = session.Queue.Upcoming[firstIndex - 1].Track.Title;
+                var title = session.Queue.Upcoming[upcomingFirst - 1].Track.Title;
                 return new MusicOperationResult(
                     true,
                     $"Позиции совпадают — трек **{EscapeMarkdown(title)}** остался на месте.");
             }
 
-            firstTitle = session.Queue.Upcoming[firstIndex - 1].Track.Title;
-            secondTitle = session.Queue.Upcoming[secondIndex - 1].Track.Title;
-            session.Queue.SwapUpcoming(firstIndex, secondIndex);
+            firstTitle = session.Queue.Upcoming[upcomingFirst - 1].Track.Title;
+            secondTitle = session.Queue.Upcoming[upcomingSecond - 1].Track.Title;
+            session.Queue.SwapUpcoming(upcomingFirst, upcomingSecond);
             prefetch = TakeInvalidPrefetchedLocked(session);
             session.Signal();
         }
@@ -443,35 +465,53 @@ public sealed class MusicPlayerService
         if (!_sessions.TryGetValue(guildId, out var session))
             return new MusicOperationResult(false, "Очередь воспроизведения пуста.");
 
-        string title;
-        int remaining;
+        string message;
         MusicTrackStream? prefetch;
         lock (session.Sync)
         {
-            var count = session.Queue.UpcomingCount;
+            var count = session.Queue.PositionCount;
             if (count == 0)
-                return new MusicOperationResult(false, "Очередь следующих треков пуста.");
+                return new MusicOperationResult(false, "Очередь воспроизведения пуста.");
 
             if (index < 1 || index > count)
                 return new MusicOperationResult(false, $"Укажите позицию трека от 1 до {count}.");
 
-            var removed = session.Queue.RemoveUpcoming(index);
-            if (removed is null)
-                return new MusicOperationResult(false, $"Укажите позицию трека от 1 до {count}.");
+            if (session.Queue.Current is not null && index == 1)
+            {
+                var currentTitle = session.Queue.Current.Track.Title;
+                var next = session.Queue.PopNext();
+                session.Queue.SetCurrent(next);
+                session.FadeOutRequested = false;
+                prefetch = TakePrefetchedLocked(session);
+                session.TrackVersion++;
+                session.State = next is not null ? MusicPlaybackState.Playing : MusicPlaybackState.Idle;
+                session.NeedsDisconnect = next is null;
+                CancelActiveLocked(session);
+                session.Signal();
 
-            title = removed.Track.Title;
-            remaining = session.Queue.UpcomingCount;
-            prefetch = TakeInvalidPrefetchedLocked(session);
-            session.Signal();
+                message = next is not null
+                    ? $"🗑 Текущий трек **{EscapeMarkdown(currentTitle)}** удалён; сейчас играет **{EscapeMarkdown(next.Track.Title)}**."
+                    : $"🗑 Трек **{EscapeMarkdown(currentTitle)}** удалён; очередь закончилась — воспроизведение остановлено.";
+            }
+            else
+            {
+                var upcomingIndex = session.Queue.Current is not null ? index - 1 : index;
+                var removed = session.Queue.RemoveUpcoming(upcomingIndex);
+                if (removed is null)
+                    return new MusicOperationResult(false, $"Укажите позицию трека от 1 до {count}.");
+
+                var remaining = session.Queue.UpcomingCount;
+                prefetch = TakeInvalidPrefetchedLocked(session);
+                session.Signal();
+                message = $"🗑 Трек **{EscapeMarkdown(removed.Track.Title)}** удалён из очереди. Следующих треков осталось: {remaining}.";
+            }
         }
 
         if (prefetch is not null)
             await prefetch.DisposeAsync();
 
         PersistState();
-        return new MusicOperationResult(
-            true,
-            $"🗑 Трек **{EscapeMarkdown(title)}** удалён из очереди. Осталось треков: {remaining}.");
+        return new MusicOperationResult(true, message);
     }
 
     /// <summary>Возвращает снимок музыкальной очереди сервера.</summary>

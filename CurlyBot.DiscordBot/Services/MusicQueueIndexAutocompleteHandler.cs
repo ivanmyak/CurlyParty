@@ -8,8 +8,8 @@ namespace CurlyBot.DiscordBot.Services;
 /// <summary>
 ///     Автодополнение параметров-позиций музыкальной очереди
 ///     (<c>index</c>, <c>index_1</c>, <c>index_2</c>).
-///     Предлагает треки из списка «Следующие треки» команды <c>/play_list</c>
-///     в формате «позиция. название — автор [длительность]».
+///     Предлагает треки из очереди команды <c>/play_list</c> в формате
+///     «позиция. название — автор»; текущий трек занимает позицию 1.
 /// </summary>
 /// <param name="music">Сервис музыкального воспроизведения.</param>
 public sealed class MusicQueueIndexAutocompleteHandler(MusicPlayerService music) : AutocompleteHandler
@@ -34,13 +34,25 @@ public sealed class MusicQueueIndexAutocompleteHandler(MusicPlayerService music)
             return Task.FromResult(AutocompletionResult.FromSuccess(Array.Empty<AutocompleteResult>()));
 
         var query = (autocompleteInteraction.Data.Current.Value?.ToString() ?? string.Empty).Trim();
-        var upcoming = music.GetSnapshot(guild.Id).Upcoming;
+        var snapshot = music.GetSnapshot(guild.Id);
         var choices = new List<AutocompleteResult>(MaxChoices);
+        var position = 1;
 
-        for (var i = 0; i < upcoming.Count && choices.Count < MaxChoices; i++)
+        if (snapshot.Current is { } current)
         {
-            var position = i + 1;
-            var track = upcoming[i];
+            if (Matches(position, current, query))
+            {
+                choices.Add(new AutocompleteResult(
+                    Truncate($"{position}. ▶ {Describe(current)}"),
+                    position.ToString()));
+            }
+
+            position++;
+        }
+
+        for (var i = 0; i < snapshot.Upcoming.Count && choices.Count < MaxChoices; i++, position++)
+        {
+            var track = snapshot.Upcoming[i];
             if (!Matches(position, track, query))
                 continue;
 

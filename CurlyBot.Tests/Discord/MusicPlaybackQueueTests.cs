@@ -194,6 +194,22 @@ public sealed class MusicPlaybackQueueTests
         Assert.Equal(new[] { "Current", "Next1", "Next2" }, queue.Upcoming.Select(e => e.Track.Title));
     }
 
+    [Fact]
+    public void PositionCount_IncludesCurrentTrackAsFirstPosition()
+    {
+        var queue = new MusicPlaybackQueue();
+        Assert.Equal(0, queue.PositionCount);
+
+        queue.Enqueue(new[] { Entry("A"), Entry("B"), Entry("C") }, MusicEnqueueMode.Append);
+        Assert.Equal(3, queue.PositionCount);
+
+        queue.AdvanceToNext(); // Current = A, upcoming [B, C]
+        Assert.Equal(3, queue.PositionCount);
+
+        queue.Clean(includeCurrent: false);
+        Assert.Equal(1, queue.PositionCount);
+    }
+
     private static MusicQueueEntry Entry(string title)
         => new(new MusicTrack(title, $"https://www.youtube.com/watch?v={title}", TimeSpan.FromSeconds(60)));
 }

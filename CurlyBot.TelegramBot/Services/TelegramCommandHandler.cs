@@ -122,6 +122,9 @@ public sealed class TelegramCommandHandler(
             "/voice_train_status <job или голос>, /voice_train_refresh, /voice_train_clear [голос], /voice_train_listjobs\n\n" +
             "Просто /talk (без текста) открывает меню: заполните параметры кнопками и обычными сообщениями,\n" +
             "готовую команду бот отправит сам, когда будет задан текст.\n" +
+            "Команды с параметрами (/play_this, /give_me_this, /play_clean, /play_queue_swap, /play_queue_remove,\n" +
+            "/voice_record, /voice_train*, /linkme, /linkuser, /unlinkuser, /linkstatus) без аргументов тоже\n" +
+            "открывают такое меню с кнопками; параметры можно задать и текстом после команды.\n" +
             "Получателя можно выбрать из списка зарегистрированных пользователей или найти по нику.\n" +
             "Готовую озвучку бот всегда дублирует вам в личные сообщения (как в Discord).\n\n" +
             "У /talk последние два флага: личное сообщение (true/false) и «только текущий сервис» (true/false).\n" +

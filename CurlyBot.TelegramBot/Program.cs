@@ -67,6 +67,7 @@ var builder = Host.CreateDefaultBuilder(args)
 
         services.AddSingleton(new TtsVoiceCatalog(context.Configuration["Tts:ModelsPath"]));
         services.AddSingleton<TalkDialogState>();
+        services.AddSingleton<CommandDialogState>();
         services.AddSingleton<YouTubeMusicResolver>();
         services.AddSingleton<YandexMusicResolver>();
         services.AddSingleton<GiveMeThisService>();
@@ -75,6 +76,7 @@ var builder = Host.CreateDefaultBuilder(args)
         services.AddScoped<TelegramMediaCommandHandler>();
         services.AddScoped<TelegramCommandHandler>();
         services.AddScoped<TelegramTalkDialogHandler>();
+        services.AddScoped<TelegramCommandDialogHandler>();
         services.AddScoped<TelegramCallbackHandler>();
         services.AddHostedService<TelegramBotService>();
     });

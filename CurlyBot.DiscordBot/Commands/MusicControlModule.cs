@@ -69,10 +69,10 @@ public class MusicControlModule : InteractionModuleBase<SocketInteractionContext
     /// <summary>
     ///     Меняет местами два трека в очереди будущих треков.
     /// </summary>
-    /// <param name="index1">Позиция первого трека в очереди (с 1).</param>
-    /// <param name="index2">Позиция второго трека в очереди (с 1).</param>
+    /// <param name="index1">Позиция первого трека из /play_list (текущий — 1).</param>
+    /// <param name="index2">Позиция второго трека из /play_list (текущий — 1).</param>
     /// <returns>Задача выполнения команды.</returns>
-    [SlashCommand("play_queue_swap", "Поменять местами два трека в очереди (позиции из /play_list)")]
+    [SlashCommand("play_queue_swap", "Поменять местами два трека из списка /play_list (позиции 2+)")]
     public Task PlayQueueSwapAsync(
         [Summary("index_1", "Позиция первого трека в очереди")]
         [Autocomplete(typeof(MusicQueueIndexAutocompleteHandler))]
@@ -85,9 +85,9 @@ public class MusicControlModule : InteractionModuleBase<SocketInteractionContext
     /// <summary>
     ///     Удаляет трек из очереди будущих треков по позиции.
     /// </summary>
-    /// <param name="index">Позиция трека в очереди (с 1).</param>
+    /// <param name="index">Позиция трека из /play_list (текущий — 1).</param>
     /// <returns>Задача выполнения команды.</returns>
-    [SlashCommand("play_queue_remove", "Удалить трек из очереди по позиции из /play_list")]
+    [SlashCommand("play_queue_remove", "Удалить трек по позиции из /play_list (1 — текущий, 2+ — далее)")]
     public Task PlayQueueRemoveAsync(
         [Summary("index", "Позиция трека в очереди")]
         [Autocomplete(typeof(MusicQueueIndexAutocompleteHandler))]
